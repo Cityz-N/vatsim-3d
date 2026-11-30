@@ -3,6 +3,11 @@ import { createTerrain } from './terrain.js';
 import { loadManifest } from './models.js';
 import { Traffic } from './traffic.js';
 import { Buildings } from './buildings.js';
+import { Effects } from './effects.js';
+
+// small persisted preferences (localStorage can be unavailable in private modes)
+function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
+function store(k, v) { try { localStorage.setItem('vatsim3d.' + k, v); } catch { /* ignore */ } }
 
 const $ = id => document.getElementById(id);
 const { Cartesian3, Math: CMath, HeadingPitchRange, BoundingSphere, Matrix4 } = Cesium;
@@ -12,7 +17,7 @@ const viewer = new Cesium.Viewer('globe', {
   baseLayer: false,
   baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
   navigationHelpButton: false, animation: false, timeline: false, infoBox: false,
-  fullscreenButton: false, selectionIndicator: true, scene3DOnly: true,
+  fullscreenButton: false, selectionIndicator: false, scene3DOnly: true,   // no cyan target brackets
   requestRenderMode: false,
 });
 const scene = viewer.scene;
@@ -22,15 +27,58 @@ scene.globe.enableLighting = false;
 const ATM = Cesium.DynamicAtmosphereLightingType;
 if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;   // daylight sky/haze everywhere
 const camLight = new Cesium.DirectionalLight({ direction: new Cartesian3(0, 0, -1), intensity: 2.2 });
+const moonLight = new Cesium.DirectionalLight({ direction: new Cartesian3(0, 0, -1), intensity: 0.55,
+                                                color: Cesium.Color.fromCssColorString('#b9cdf5') });
 const sunLight = new Cesium.SunLight();
 scene.light = camLight;
 scene.preRender.addEventListener(() => {
-  if (scene.light === camLight) {
+  if (scene.light === camLight || scene.light === moonLight) {
     // from above-behind the camera, so models get some shading instead of flat front light
-    Cartesian3.add(viewer.camera.directionWC, Cartesian3.multiplyByScalar(viewer.camera.upWC, -0.45, new Cartesian3()), camLight.direction);
-    Cartesian3.normalize(camLight.direction, camLight.direction);
+    const l = scene.light;
+    Cartesian3.add(viewer.camera.directionWC, Cartesian3.multiplyByScalar(viewer.camera.upWC, -0.45, new Cartesian3()), l.direction);
+    Cartesian3.normalize(l.direction, l.direction);
   }
 });
+
+// Imagery / terrain detail: sharper in the distance, and keep tiles when panning back and forth.
+scene.globe.maximumScreenSpaceError = 1.33;
+scene.globe.tileCacheSize = 1500;            // default 100: tiles were thrown away while panning
+scene.globe.preloadSiblings = true;          // neighbours load before they scroll into view
+scene.globe.loadingDescendantLimit = 40;
+scene.fog.density = 1.0e-4;
+scene.fog.screenSpaceErrorFactor = 1.2;      // default 2: fog was lowering far-distance detail a lot
+viewer.useBrowserRecommendedResolution = false;               // render at the screen's real pixels
+viewer.resolutionScale = Math.min(1, 1.5 / (window.devicePixelRatio || 1));   // but cap at 1.5x
+
+/** Sun elevation (degrees) at a place and time — compact solar position formula (±0.5°). */
+function sunElevation(lat, lon, ms) {
+  const r = Math.PI / 180, d = ms / 86400000 - 10957.5;
+  const g = (357.529 + 0.98560028 * d) * r, q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * r, e = (23.439 - 3.6e-7 * d) * r;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = ((18.697374558 + 24.06570982441908 * d) % 24 + 24) % 24;
+  const ha = (gmst * 15 + lon) * r - ra;
+  return Math.asin(Math.sin(lat * r) * Math.sin(dec) + Math.cos(lat * r) * Math.cos(dec) * Math.cos(ha)) / r;
+}
+
+let realLight = false, nightLayer = null, effects = null;
+function applyLight() {
+  scene.globe.enableLighting = realLight;
+  if (scene.atmosphere) scene.atmosphere.dynamicLighting = realLight ? ATM.SUNLIGHT : ATM.NONE;
+  if (nightLayer) nightLayer.show = realLight;
+  $('t-sun').classList.toggle('on', realLight);
+  updateLight();
+}
+function updateLight() {
+  if (!realLight) { scene.light = camLight; if (effects) effects.night = 0.2; return; }
+  const c = viewer.camera.positionCartographic;
+  const el = sunElevation(CMath.toDegrees(c.latitude), CMath.toDegrees(c.longitude), Date.now());
+  // the globe's day/night split (and the city lights) follow scene.light, so it must stay the real sun;
+  // models still get Cesium's image-based ambient light at night, so they don't turn black
+  scene.light = sunLight;
+  if (effects) effects.night = Math.max(0, Math.min(1, (2 - el) / 10));
+}
+setInterval(updateLight, 2000);
 scene.globe.depthTestAgainstTerrain = true;
 scene.fog.density = 1.5e-4;
 scene.globe.maximumScreenSpaceError = 1.6;   // a bit sharper terrain/imagery than default
@@ -72,6 +120,16 @@ async function setupGround() {
     maximumLevel: 19,
     credit: 'Imagery: Esri, Maxar, Earthstar Geographics, GIS User Community',
   }));
+  // city lights on the night side (real day/night mode only): NASA GIBS VIIRS, no key
+  nightLayer = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+    url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_CityLights_2012/default/2012-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpg',
+    maximumLevel: 8,
+    credit: 'City lights: NASA Earth Observatory / GIBS',
+  }));
+  nightLayer.dayAlpha = 0.0;
+  nightLayer.nightAlpha = 0.7;            // the source is low-res; full strength looks blown out up close
+  nightLayer.brightness = 0.85;
+  nightLayer.show = realLight;
   scene.terrainProvider = createTerrain();
   return 'open';
 }
@@ -104,6 +162,29 @@ function distNm(lat1, lon1, lat2, lon2) {
 
 // ---------------------------------------------------------------- traffic
 const traffic = new Traffic(viewer, { onUpdate: () => { renderStatus(); renderInfo(); renderNet(); } });
+effects = new Effects(viewer, traffic);
+traffic.effects = effects;
+
+// theme + panel visibility (remembered)
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $('t-theme').classList.toggle('on', t === 'dark');
+  store('theme', t);
+}
+function setPanels(show) {
+  document.body.classList.toggle('ui-hidden', !show);
+  $('t-panels').classList.toggle('on', !show);
+  store('panels', show ? '1' : '0');
+}
+setTheme(load('theme', 'light'));
+setPanels(load('panels', '1') === '1');
+$('t-theme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+$('t-panels').onclick = () => setPanels(document.body.classList.contains('ui-hidden'));
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'h' || e.key === 'H') setPanels(document.body.classList.contains('ui-hidden'));
+});
+realLight = load('light', 'day') === 'real';
 
 function renderStatus() {
   const d = traffic.positionDelay();
@@ -192,11 +273,9 @@ $('t-labels').onclick = () => {
   $('t-labels').classList.toggle('on', on);
 };
 $('t-sun').onclick = () => {
-  const real = scene.light !== sunLight;
-  scene.light = real ? sunLight : camLight;
-  scene.globe.enableLighting = real;
-  if (scene.atmosphere) scene.atmosphere.dynamicLighting = real ? ATM.SUNLIGHT : ATM.NONE;
-  $('t-sun').classList.toggle('on', real);
+  realLight = !realLight;
+  store('light', realLight ? 'real' : 'day');
+  applyLight();
 };
 $('t-world').onclick = () => {
   select(null);
@@ -211,7 +290,8 @@ let selected = null;
 let chase = false;
 
 function renderInfo() {
-  if (!selected) { $('info').hidden = true; return; }
+  if (!selected) { $('info').hidden = true; placeTools(); updateDestPin(null); return; }
+  updateDestPin(selected.vatsim);
   const s = selected.vatsim;
   if (!traffic.ac.has(s.cs)) { select(null); return; }
   const p = s.pilot, fp = p.flight_plan;
@@ -233,7 +313,8 @@ function renderInfo() {
   $('i-dep').textContent = fp?.departure || '----';
   $('i-arr').textContent = fp?.arrival || '----';
   $('i-dep-n').textContent = dep?.name || '';
-  $('i-arr-n').textContent = arr?.name || '';
+  $('i-arr-n').textContent = s.divertedFrom ? `Diverted · planned ${s.divertedFrom}` : (arr?.name || '');
+  $('i-arr-n').classList.toggle('div', !!s.divertedFrom);
   let prog = 0, dtg = null;
   if (dep && arr) {
     const a = distNm(dep.lat, dep.lon, snap.lat, snap.lon), b = distNm(snap.lat, snap.lon, arr.lat, arr.lon);
@@ -244,7 +325,66 @@ function renderInfo() {
   $('i-plane').style.left = `${(prog * 100).toFixed(1)}%`;
   $('i-dtg').textContent = dtg == null ? '—' : `${Math.round(dtg).toLocaleString()} nm`;
   drawSpark(s.hist || []);
+  placeTools();
 }
+
+// ---------------------------------------------------------------- destination pin
+const pinSvg = color => 'data:image/svg+xml;base64,' + btoa(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="44" height="58" viewBox="0 0 44 58"><defs>
+   <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${color[0]}"/><stop offset="1" stop-color="${color[1]}"/></linearGradient>
+   <filter id="s" x="-30%" y="-20%" width="160%" height="150%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#0b2a55" flood-opacity=".35"/></filter></defs>
+   <path filter="url(#s)" fill="url(#g)" stroke="#fff" stroke-width="2.5" d="M22 3C12 3 4.5 10.6 4.5 20.3 4.5 33 22 54 22 54s17.5-21 17.5-33.7C39.5 10.6 32 3 22 3z"/>
+   <path fill="#fff" transform="translate(12.5 10.5) scale(.8)" d="M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V8.5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z"/></svg>`);
+const PIN_BLUE = pinSvg(['#7cc8ff', '#2563eb']);
+const PIN_ORANGE = pinSvg(['#ffc46b', '#f07a1a']);
+const destPin = viewer.entities.add({
+  show: false,
+  billboard: {
+    image: PIN_BLUE, width: 34, height: 45,
+    verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+    heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+    disableDepthTestDistance: 3e5,
+    scaleByDistance: new Cesium.NearFarScalar(2e3, 1.15, 2e6, 0.7),
+  },
+  label: {
+    text: '', font: '600 13px "Segoe UI", sans-serif',
+    fillColor: Cesium.Color.fromCssColorString('#0f2a4a'),
+    showBackground: true, backgroundColor: Cesium.Color.WHITE.withAlpha(0.88),
+    backgroundPadding: new Cesium.Cartesian2(9, 5),
+    verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+    pixelOffset: new Cesium.Cartesian2(0, -52),
+    heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+    disableDepthTestDistance: 3e5,
+    scaleByDistance: new Cesium.NearFarScalar(2e3, 1, 2e6, 0.8),
+  },
+});
+destPin.isDestPin = true;
+let pinKey = '';
+
+function updateDestPin(s) {
+  const a = s && s.arr && aptByIcao.get(s.arr);
+  if (!a) { destPin.show = false; pinKey = ''; return; }
+  const key = `${s.cs}|${a.icao}|${s.divertedFrom || ''}`;
+  if (key === pinKey) return;
+  pinKey = key;
+  destPin.position = Cartesian3.fromDegrees(a.lon, a.lat, 0);
+  destPin.billboard.image = s.divertedFrom ? PIN_ORANGE : PIN_BLUE;
+  destPin.label.text = s.divertedFrom
+    ? `Diverted to ${a.icao} · ${a.name}  (planned ${s.divertedFrom})`
+    : `${a.icao} · ${a.name}`;
+  destPin.label.fillColor = Cesium.Color.fromCssColorString(s.divertedFrom ? '#9a4a06' : '#0f2a4a');
+  destPin.show = true;
+}
+
+/** Move the tools column aside only if the aircraft card reaches down into it. */
+function placeTools() {
+  const info = $('info'), tools = document.querySelector('.tools');
+  if (info.hidden) { document.body.classList.remove('tools-shift'); return; }
+  const cardBottom = info.getBoundingClientRect().bottom;
+  const toolsTop = innerHeight - 40 - tools.offsetHeight;          // its corner position
+  document.body.classList.toggle('tools-shift', cardBottom + 12 > toolsTop);
+}
+addEventListener('resize', placeTools);
 
 function drawSpark(hist) {
   const svg = $('i-spark');
@@ -279,7 +419,10 @@ function select(entity) {
   history.replaceState(null, '', entity ? '#' + entity.id : location.pathname + location.search);
   renderInfo();
 }
-viewer.selectedEntityChanged.addEventListener(e => { if (e !== selected) select(e?.vatsim ? e : null); });
+viewer.selectedEntityChanged.addEventListener(e => {
+  if (e?.isDestPin) { viewer.selectedEntity = selected; return; }    // clicking the pin keeps the aircraft
+  if (e !== selected) select(e?.vatsim ? e : null);
+});
 $('info-close').onclick = () => select(null);
 
 $('b-follow').onclick = () => {
@@ -410,6 +553,7 @@ let buildings = null;
   });
   const mode = await setupGround();
   document.body.dataset.ground = mode;
+  applyLight();
   if (mode === 'open') {                     // Google photoreal tiles already contain buildings
     buildings = new Buildings(viewer);
     $('t-bldg').onclick = () => {

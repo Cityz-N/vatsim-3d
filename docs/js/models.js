@@ -5,6 +5,7 @@
 // family, length (m). Family stand-ins are built at: narrow 38, wide 66, quad 70, regional 32,
 // bizjet 21, turboprop 27, ga 8.3
 const FAMILY_LEN = { narrow: 38, wide: 66, quad: 70, regional: 32, bizjet: 21, turboprop: 27, ga: 8.3 };
+const FAMILY_SPAN = { narrow: 35, wide: 62, quad: 65, regional: 24, bizjet: 19, turboprop: 27, ga: 11 };
 
 const TYPES = {
   // Airbus
@@ -123,6 +124,7 @@ export function resolveModel(fp, callsign) {
       uri: 'models/' + liv.uri,
       scale: len && fg.length ? len / fg.length : 1,
       label: `FlightGear ${fg.name.split('/')[1]}${fg.approx ? ' (closest shape)' : ''}${liv.name ? ' · ' + liv.name : ''}`,
+      length: fg.length, span: fg.span, lights: fg.lights, gear: fg.gear,
     };
   }
 
@@ -136,5 +138,6 @@ export function resolveModel(fp, callsign) {
     uri: `models/fallback/${fam}.glb`,
     scale: len / FAMILY_LEN[fam],
     label: `Generic ${fam}${type ? '' : ' (no flight plan)'}`,
+    length: FAMILY_LEN[fam], span: FAMILY_SPAN[fam], height: FAMILY_LEN[fam] * 0.3,
   };
 }

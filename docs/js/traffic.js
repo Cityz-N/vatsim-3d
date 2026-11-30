@@ -134,6 +134,7 @@ export class Traffic {
   }
 
   remove(s) {
+    this.effects?.detach(s);
     this.viewer.entities.remove(s.entity);
     this.points.remove(s.point);
     this.ac.delete(s.cs);
@@ -187,6 +188,15 @@ export class Traffic {
       if (ground !== s.onGround) { s.onGround = ground; this.setGround(s); }
     }
     s.pilot = p;
+    // destination tracking: remember the first arrival seen; a later amendment to another
+    // airport while airborne is treated as a diversion
+    const arr = p.flight_plan?.arrival || null;
+    if (arr) {
+      // changes made on the ground (before departure) are just a new plan, not a diversion
+      if (!s.plannedArr || (s.onGround && !s.divertedFrom)) s.plannedArr = arr;
+      s.divertedFrom = arr !== s.plannedArr ? s.plannedArr : null;
+      s.arr = arr;
+    }
     // altitude history for the info-panel sparkline (one point per feed update, ~30 min)
     s.hist = s.hist || [];
     if (!s.hist.length || s.hist[s.hist.length - 1][0] !== t0) {
@@ -198,8 +208,10 @@ export class Traffic {
       s.type = type;
       s.model = resolveModel(p.flight_plan, p.callsign);
       if (s.entity.model) {
+        this.effects?.detach(s);
         s.entity.model.uri = s.model.uri;
         s.entity.model.scale = s.model.scale;
+        this.effects?.attach(s);
       }
     }
   }
@@ -256,6 +268,7 @@ export class Traffic {
     s.near = on;
     s.point.show = !on;
     if (!on) {
+      this.effects?.detach(s);
       s.entity.model = undefined;
       s.entity.label = undefined;
       return;
@@ -283,6 +296,7 @@ export class Traffic {
       disableDepthTestDistance: 2000,
       heightReference: hr,
     });
+    this.effects?.attach(s);
   }
 
   /** Per frame: move the points of aircraft that have no model. Cheap: no Entity machinery. */

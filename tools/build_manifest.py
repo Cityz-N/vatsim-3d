@@ -119,7 +119,11 @@ def main():
                 if code not in liv:
                     liv[code] = {"uri": f"{base}.{name}.gltf", "name": name}
                     airlines.add(code)
-        types[icao] = {"name": f"{folder}/{stem}", "length": m["length"], "liveries": liv}
+        types[icao] = {"name": f"{folder}/{stem}", "length": m["length"], "span": m.get("span"), "liveries": liv}
+        if m.get("gearTop"):
+            types[icao]["gear"] = {"top": m["gearTop"], "up": bool(m.get("gearUp"))}
+        if m.get("lights"):
+            types[icao]["lights"] = m["lights"]
         if icao in APPROX:
             types[icao]["approx"] = True
         if extra:

@@ -23,8 +23,9 @@ def _norm(v):
 
 class Material:
     def __init__(self, name, color=(1, 1, 1, 1), image=None, metallic=0.0, roughness=0.6,
-                 double_sided=True, alpha_blend=False):
+                 double_sided=True, alpha_blend=False, node="body"):
         self.name = name
+        self.node = node            # glTF node (part) this material's triangles belong to
         self.color = color
         self.image = image          # relative uri, or None
         self.metallic = metallic
@@ -62,7 +63,8 @@ class Mesh:
     # ------------------------------------------------------------------ output
     def _pack(self):
         buf = bytearray()
-        views, accessors, prims = [], [], []
+        views, accessors = [], []
+        node_prims = {}             # node name -> primitives
 
         def add_view(data, target=34962):
             while len(buf) % 4:
@@ -130,16 +132,18 @@ class Mesh:
                 tv = add_view(b"".join(struct.pack("<2f", *v) for v in uv))
                 accessors.append({"bufferView": tv, "componentType": 5126, "count": count, "type": "VEC2"})
                 attrs["TEXCOORD_0"] = len(accessors) - 1
-            prims.append({"attributes": attrs, "indices": ia, "material": mat_index[name], "mode": 4})
+            node_prims.setdefault(m.node, []).append(
+                {"attributes": attrs, "indices": ia, "material": mat_index[name], "mode": 4})
 
         while len(buf) % 4:
             buf.append(0)
+        order = sorted(node_prims, key=lambda n: (n != "body", n))     # body first
         doc = {
             "asset": {"version": "2.0", "generator": "vatsim-3d tools/gltf.py"},
             "scene": 0,
-            "scenes": [{"nodes": [0]}],
-            "nodes": [{"mesh": 0}],
-            "meshes": [{"primitives": prims}],
+            "scenes": [{"nodes": list(range(len(order)))}],
+            "nodes": [{"name": n, "mesh": i} for i, n in enumerate(order)],
+            "meshes": [{"name": n, "primitives": node_prims[n]} for n in order],
             "materials": mats_json,
             "accessors": accessors,
             "bufferViews": views,

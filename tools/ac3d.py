@@ -58,7 +58,7 @@ class AC:
                 self.materials.append(self._material(line))
                 self._i += 1
             elif line.startswith("OBJECT"):
-                self._object(ident, (0, 0, 0))
+                self._object(ident, (0, 0, 0), ())
             else:
                 self._i += 1
 
@@ -78,10 +78,10 @@ class AC:
         self._i += 1
         return line
 
-    def _object(self, prot, ploc):
+    def _object(self, prot, ploc, parents):
         self._i += 1                 # OBJECT line
         ob = {"name": "", "texture": None, "texrep": (1, 1), "texoff": (0, 0), "crease": 61.0,
-              "verts": [], "surfs": [], "hidden": False}
+              "verts": [], "surfs": [], "hidden": False, "parents": parents}
         rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
         loc = (0.0, 0.0, 0.0)
         kids = 0
@@ -136,7 +136,7 @@ class AC:
             while self._i < len(self._lines) and not self._lines[self._i].lstrip().startswith("OBJECT"):
                 self._i += 1
             if self._i < len(self._lines):
-                self._object(wrot, wloc)
+                self._object(wrot, wloc, parents + (ob["name"],))
 
     def _surf(self, ob):
         line = self._next().split()
@@ -168,7 +168,7 @@ def tex_key(texture):
     return os.path.basename(texture.replace("\\", "/")).lower()
 
 
-def to_mesh(ac, skip=None):
+def to_mesh(ac, skip=None, node_of=None):
     """Build a Mesh. Material names are 'm<mat>|<texkey>'; Material.image holds texkey (placeholder).
 
     skip: optional predicate(object_name) -> True to drop an object (e.g. shadows, light cones).
@@ -177,6 +177,7 @@ def to_mesh(ac, skip=None):
     for ob in ac.objects:
         if ob["hidden"] or (skip and skip(ob["name"])):
             continue
+        node = node_of(ob) if node_of else "body"
         vs = [(v[2], v[1], -v[0]) for v in ob["verts"]]         # AC -> glTF axes
         key = tex_key(ob["texture"])
         rep, off = ob["texrep"], ob["texoff"]
@@ -201,12 +202,13 @@ def to_mesh(ac, skip=None):
 
         for fi, (flags, mi, refs, fn) in enumerate(faces):
             m = ac.materials[mi] if mi < len(ac.materials) else {"name": "x", "rgb": (1, 1, 1), "trans": 0}
-            name = f"m{mi}|{key or ''}|{'2' if flags & 0x20 else '1'}"
+            name = f"{node}#m{mi}|{key or ''}|{'2' if flags & 0x20 else '1'}"
             if name not in mesh.materials:
                 alpha = 1.0 - m["trans"]
                 col = tuple(m["rgb"]) + (alpha,)
                 mesh.add_material(Material(name, col, image=key, roughness=0.55, metallic=0.0,
-                                           double_sided=bool(flags & 0x20), alpha_blend=alpha < 0.99))
+                                           double_sided=bool(flags & 0x20), alpha_blend=alpha < 0.99,
+                                           node=node))
             corners = []
             for (vi, u, v) in refs:
                 if vi >= len(vs):

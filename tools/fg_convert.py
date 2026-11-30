@@ -8,6 +8,7 @@ Usage: python tools/fg_convert.py [folder ...]
 """
 import copy
 import json
+import shutil
 import os
 import sys
 import time
@@ -35,6 +36,96 @@ def skip_object(name):
 
 
 PART_WORDS = ("light", "toggle", "flash", "nav", "taxi", "wheels", "tank", "cone", "lights")
+
+LIGHT_NAMES = ("nav-left", "nav-right", "nav-tail", "strobe-left", "strobe-right", "strobe-tail",
+               "beacon-top", "beacon-bottom")
+
+
+def _xml_tree(path, seen):
+    """Root children of a FlightGear PropertyList file, with include= files merged in first."""
+    import xml.etree.ElementTree as ET
+    if path in seen or not os.path.isfile(path):
+        return []
+    seen.add(path)
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return []
+    kids = []
+    inc = root.get("include")
+    if inc:
+        kids += _xml_tree(os.path.join(os.path.dirname(path), inc), seen)
+    return kids + list(root)
+
+
+def _num(el, tag):
+    t = el.find(tag) if el is not None else None
+    try:
+        return float(t.text) if t is not None and t.text else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _scan_xml(path, folder, info, off=(0.0, 0.0, 0.0), seen=None):
+    """Collect gear select-animations and light offsets from one model XML (recursing into sub-models)."""
+    seen = seen if seen is not None else set()
+    for el in _xml_tree(path, seen):
+        if el.tag == "path" and el.text and el.text.strip().lower().endswith(".ac"):
+            info.setdefault("ac", set()).add(os.path.splitext(os.path.basename(el.text.strip()))[0].lower())
+        elif el.tag == "animation" and (el.findtext("type") or "").strip() == "select":
+            cond = el.find("condition")
+            if cond is None:
+                continue
+            text = "".join(cond.itertext()).lower()
+            names = [on.text.strip() for on in el.findall("object-name") if on.text]
+            gear_named = [n for n in names if "gear" in n.lower()]
+            if gear_named:
+                # gear shown/hidden on any condition (gear position, airspeed, altitude...)
+                for n in gear_named:
+                    up = any(w in n.lower() for w in ("closed", "_up", "retract"))
+                    info.setdefault("gear_up" if up else "gear_down", set()).add(n)
+                continue
+            if "gear" not in text:
+                continue
+            ops = [c.tag for c in cond.iter()]
+            down = any(o.startswith("greater-than") for o in ops)
+            if any(o == "equals" for o in ops):
+                v = cond.find(".//equals/value")
+                down = v is not None and (v.text or "").strip() not in ("0", "false")
+            if any(o.startswith("less-than") for o in ops) and not down:
+                down = False
+            if "not" in ops:
+                down = not down
+            key = "gear_down" if down else "gear_up"
+            for on in el.findall("object-name"):
+                if on.text:
+                    info.setdefault(key, set()).add(on.text.strip())
+        elif el.tag == "model":
+            name = (el.findtext("name") or "").strip()
+            sub = (el.findtext("path") or "").strip()
+            o = el.find("offsets")
+            pos = (off[0] + _num(o, "x-m"), off[1] + _num(o, "y-m"), off[2] + _num(o, "z-m"))
+            if name in LIGHT_NAMES:
+                info.setdefault("lights", {})[name] = pos
+            elif sub.lower().endswith(".xml") and not sub.startswith(("AI/", "Aircraft/", "Models/")):
+                _scan_xml(os.path.join(os.path.dirname(path), sub), folder, info, pos, seen)
+
+
+def model_infos(folder):
+    """ac stem (lower) -> {'gear_down': names, 'gear_up': names, 'lights': {name: fg xyz}}"""
+    out = {}
+    for f in os.listdir(folder):
+        if not f.lower().endswith(".xml"):
+            continue
+        info = {}
+        _scan_xml(os.path.join(folder, f), folder, info)
+        for stem in info.get("ac", ()):
+            cur = out.setdefault(stem, {"gear_down": set(), "gear_up": set(), "lights": {}})
+            cur["gear_down"] |= info.get("gear_down", set())
+            cur["gear_up"] |= info.get("gear_up", set())
+            for k, v in info.get("lights", {}).items():
+                cur["lights"].setdefault(k, v)
+    return out
 
 
 def skip_part_file(fname):
@@ -104,7 +195,7 @@ def convert_texture(src, out_dir, stem):
     return _tex_done[k]
 
 
-def convert_model(folder_name, ac_path, idx, catalog):
+def convert_model(folder_name, ac_path, idx, catalog, infos=None):
     folder = os.path.join(SRC, folder_name)
     stem = os.path.splitext(os.path.basename(ac_path))[0]
     t = time.time()
@@ -113,7 +204,29 @@ def convert_model(folder_name, ac_path, idx, catalog):
     except Exception as e:
         print(f"   ! {ac_path}: {e}")
         return
-    mesh = to_mesh(ac, skip=skip_object)
+    info = (infos or {}).get(stem.lower())
+    if info is None and infos and len(infos) == 1:
+        info = next(iter(infos.values()))
+    info = info or {"gear_down": set(), "gear_up": set(), "lights": {}}
+    gd = {n.lower() for n in info["gear_down"]}
+    gu = {n.lower() for n in info["gear_up"]}
+    if not gd:
+        # no gear animation in the XML: fall back to objects named like gear in the model itself
+        for ob in ac.objects:
+            for n in ob["parents"] + (ob["name"],):
+                ln = n.lower()
+                if "gear" in ln and not any(w in ln for w in ("door", "closed", "bay", "well")):
+                    gd.add(ln)
+
+    def node_of(ob):
+        names = [n.lower() for n in ob["parents"] + (ob["name"],)]
+        if any(n in gd for n in names):
+            return "gear_down"
+        if any(n in gu for n in names):
+            return "gear_up"
+        return "body"
+
+    mesh = to_mesh(ac, skip=skip_object, node_of=node_of)
     if mesh.tri_count() == 0:
         return
 
@@ -125,6 +238,14 @@ def convert_model(folder_name, ac_path, idx, catalog):
     for g in mesh.groups.values():
         g[0][:] = [(p[0] - cx, p[1] - mn[1], p[2] - cz) for p in g[0]]
     length, span, height = mx[2] - mn[2], mx[0] - mn[0], mx[1] - mn[1]
+
+    # gear: top of the gear-down part (how far it travels up when retracting)
+    gear_pts = [p for n, g in mesh.groups.items() if mesh.materials[n].node == "gear_down" for p in g[0]]
+    gear_top = round(max(p[1] for p in gear_pts), 2) if gear_pts else None
+    # lights: FlightGear body offsets (x aft, y right, z up) -> AC (x, z, -y) -> glTF (-y, z, -x), recentred
+    lights = {}
+    for k, (fx, fy, fz) in info["lights"].items():
+        lights[k] = [round(-fy - cx, 2), round(fz - mn[1], 2), round(-fx - cz, 2)]
 
     keys = sorted({m.image for m in mesh.materials.values() if m.image})
     out_dir = os.path.join(OUT, folder_name)
@@ -177,13 +298,18 @@ def convert_model(folder_name, ac_path, idx, catalog):
     catalog.setdefault(folder_name, {})[stem] = {
         "length": round(length, 2), "span": round(span, 2), "height": round(height, 2),
         "tris": mesh.tri_count(), "liveries": sorted(liveries), "textures": keys,
+        "gearTop": gear_top, "gearUp": any(m.node == "gear_up" for m in mesh.materials.values()),
+        "lights": lights,
     }
     print(f"  {folder_name}/{stem}: {mesh.tri_count()} tris, L={length:.1f} S={span:.1f} H={height:.1f}, "
-          f"{len(liveries)} liveries ({time.time() - t:.1f}s)")
+          f"{len(liveries)} liveries, gear={'y' if gear_top else '-'}, lights={len(lights)} "
+          f"({time.time() - t:.1f}s)")
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    # the GPL text must always ship next to the converted models
+    shutil.copyfile(os.path.join(HERE, "LICENSE-GPL-2.0.md"), os.path.join(OUT, "LICENSE-GPL-2.0.md"))
     blank = os.path.join(OUT, "..", "_blank.png")
     if not os.path.exists(blank):
         Image.new("RGB", (4, 4), (235, 237, 240)).save(blank)
@@ -203,8 +329,9 @@ def main():
         print(fn)
         catalog.pop(fn, None)
         idx = index_images(folder)
+        infos = model_infos(folder)
         for ac in sorted(acs):
-            convert_model(fn, ac, idx, catalog)
+            convert_model(fn, ac, idx, catalog, infos)
         with open(CATALOG, "w") as f:
             json.dump(catalog, f, indent=1)
 
