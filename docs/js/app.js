@@ -61,24 +61,106 @@ function sunElevation(lat, lon, ms) {
   return Math.asin(Math.sin(lat * r) * Math.sin(dec) + Math.cos(lat * r) * Math.cos(dec) * Math.cos(ha)) / r;
 }
 
-let realLight = false, nightLayer = null, effects = null;
+let lightMode = 'auto', nightLayer = null, effects = null, dayLayer = null, warmLayer = null, pinkLayer = null, blueLayer = null;
+// Lighting modes: auto (real sun at the selected aircraft, else at the view), or a forced phase.
+// Everything is driven by one number, the sun elevation:
+//   day > 8°  ·  golden hour 8°…0°  ·  dusk / dawn (civil twilight) 0°…-6°  ·  night < -9°
+// Two looks:
+//  - from space (camera above SPACE_M, auto mode): Cesium's sun-lit globe with the terminator and city lights;
+//  - closer in: the view is graded to the phase: light colour + strength, ground brightness, a warm or
+//    night-blue tint over the imagery, sky and haze. (Cesium's own globe lighting is all-or-nothing up close.)
+const SPACE_M = 1.5e6;
+const FORCED = { day: { el: 40 }, dawn: { el: -1.2, dawn: true }, dusk: { el: -1.2, dawn: false }, night: { el: -20 } };
+const C_NIGHT = Cesium.Color.fromCssColorString('#9fb8ff');
+const C_DUSK = Cesium.Color.fromCssColorString('#ff9b5e');      // evening: orange
+const C_DAWN = Cesium.Color.fromCssColorString('#ffb3c4');      // morning: pink
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+/** Where Auto measures the sun: the selected aircraft, or the camera. */
+function lightPlace() {
+  try {
+    if (selected?.vatsim) { const st = traffic.snapshot(selected.vatsim); return { lat: st.lat, lon: st.lon }; }
+  } catch { /* not ready yet */ }
+  const c = viewer.camera.positionCartographic;
+  return { lat: CMath.toDegrees(c.latitude), lon: CMath.toDegrees(c.longitude) };
+}
+
 function applyLight() {
-  scene.globe.enableLighting = realLight;
-  if (scene.atmosphere) scene.atmosphere.dynamicLighting = realLight ? ATM.SUNLIGHT : ATM.NONE;
-  if (nightLayer) nightLayer.show = realLight;
-  $('t-sun').classList.toggle('on', realLight);
+  document.querySelectorAll('#light-menu [data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === lightMode));
+  $('t-sun').classList.toggle('on', lightMode !== 'day');
+  $('t-sun').title = `Lighting: ${lightMode}`;
   updateLight();
 }
+
 function updateLight() {
-  if (!realLight) { scene.light = camLight; if (effects) effects.night = 0.2; return; }
+  const g = scene.globe;
   const c = viewer.camera.positionCartographic;
-  const el = sunElevation(CMath.toDegrees(c.latitude), CMath.toDegrees(c.longitude), Date.now());
-  // the globe's day/night split (and the city lights) follow scene.light, so it must stay the real sun;
-  // models still get Cesium's image-based ambient light at night, so they don't turn black
-  scene.light = sunLight;
-  if (effects) effects.night = Math.max(0, Math.min(1, (2 - el) / 10));
+  let el, dawn;
+  if (lightMode === 'auto') {
+    const p = lightPlace(), now = Date.now();
+    el = sunElevation(p.lat, p.lon, now);
+    dawn = sunElevation(p.lat, p.lon, now + 600000) > el;         // sun rising = morning
+  } else ({ el, dawn } = FORCED[lightMode]);
+
+  const night = clamp01((3 - el) / 12);                            // 0 at 3°, 1 at -9°
+  const warm = clamp01(1 - Math.abs(el - 0.5) / 8) * (1 - night * 0.45);   // peaks around sunset/sunrise
+  if (effects) effects.night = Math.max(night, lightMode === 'day' ? 0.15 : 0);
+  if (buildings) buildings.setNight(night);
+  if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;
+
+  if (lightMode === 'auto' && c.height > SPACE_M) {                 // whole-globe view: real terminator
+    g.enableLighting = true;
+    if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.SUNLIGHT;
+    scene.light = sunLight;
+    gradeSky(0, 0, false);
+    if (dayLayer) { dayLayer.brightness = 1; dayLayer.saturation = 1; }
+    if (warmLayer) warmLayer.show = false;
+    if (pinkLayer) pinkLayer.show = false;
+    if (blueLayer) blueLayer.show = false;
+    if (nightLayer) { nightLayer.show = true; nightLayer.alpha = 1; nightLayer.dayAlpha = 0; nightLayer.nightAlpha = 0.75; }
+    return;
+  }
+  g.enableLighting = false;
+  scene.light = camLight;
+  const tint = dawn ? C_DAWN : C_DUSK;
+  const col = Cesium.Color.lerp(Cesium.Color.WHITE, tint, warm * 0.9, new Cesium.Color());
+  Cesium.Color.lerp(col, C_NIGHT, night, col);
+  camLight.color = col;
+  camLight.intensity = 2.2 * (1 - 0.88 * night) * (1 - 0.12 * warm);
+  gradeSky(night, warm, dawn);
+  if (dayLayer) {
+    dayLayer.brightness = 1 - 0.9 * night - 0.08 * warm;
+    dayLayer.saturation = 1 - 0.45 * night + 0.1 * warm;
+  }
+  if (warmLayer) { warmLayer.show = !dawn && warm > 0.02; warmLayer.alpha = 0.3 * warm; }
+  if (pinkLayer) { pinkLayer.show = dawn && warm > 0.02; pinkLayer.alpha = 0.28 * warm; }
+  if (blueLayer) { blueLayer.show = night > 0.02; blueLayer.alpha = 0.35 * night; }
+  if (nightLayer) {
+    // city lights source is ~600 m/pixel: strong from altitude, only a hint near the ground
+    nightLayer.show = night > 0.05;
+    nightLayer.alpha = night * 0.6 * Math.max(0.12, Math.min(1, (c.height - 2000) / 80000));
+    nightLayer.dayAlpha = 1;
+    nightLayer.nightAlpha = 1;
+  }
 }
-setInterval(updateLight, 2000);
+
+/** Sky + horizon haze per phase (they don't change by themselves without globe lighting). */
+function gradeSky(night, warm, dawn) {
+  const sky = scene.skyAtmosphere;
+  if (sky) {
+    sky.brightnessShift = -0.92 * night - 0.12 * warm;
+    sky.saturationShift = -0.35 * night + 0.25 * warm;
+    sky.hueShift = warm * (dawn ? -0.06 : -0.1);                     // blue towards violet / orange-pink
+  }
+  if (scene.atmosphere) {
+    scene.atmosphere.brightnessShift = -0.85 * night - 0.1 * warm;
+    scene.atmosphere.saturationShift = -0.3 * night + 0.2 * warm;
+    scene.atmosphere.hueShift = warm * (dawn ? -0.05 : -0.09);
+  }
+}
+setInterval(updateLight, 1000);
+scene.camera.changed.addEventListener(() => { if (lightMode !== 'day') updateLight(); });
+scene.camera.percentageChanged = 0.1;
 scene.globe.depthTestAgainstTerrain = true;
 scene.fog.density = 1.5e-4;
 scene.globe.maximumScreenSpaceError = 1.6;   // a bit sharper terrain/imagery than default
@@ -115,7 +197,7 @@ async function setupGround() {
       scene.globe.show = true;
     }
   }
-  viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+  dayLayer = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     maximumLevel: 19,
     credit: 'Imagery: Esri, Maxar, Earthstar Geographics, GIS User Community',
@@ -129,7 +211,16 @@ async function setupGround() {
   nightLayer.dayAlpha = 0.0;
   nightLayer.nightAlpha = 0.7;            // the source is low-res; full strength looks blown out up close
   nightLayer.brightness = 0.85;
-  nightLayer.show = realLight;
+  nightLayer.show = false;
+  // colour grading overlays (solid colour, alpha driven by the lighting phase): warm for golden hour /
+  // dusk / dawn, deep blue for night. SVG data URIs, no canvas.
+  const solid = hex => `data:image/svg+xml;base64,${btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="${hex}"/></svg>`)}`;
+  try {
+    warmLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#ff8a3d')));
+    pinkLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#ff7fa8')));
+    blueLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#061733')));
+    warmLayer.show = pinkLayer.show = blueLayer.show = false;
+  } catch (e) { console.warn('grading layers', e); }
   scene.terrainProvider = createTerrain();
   return 'open';
 }
@@ -184,7 +275,8 @@ document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'h' || e.key === 'H') setPanels(document.body.classList.contains('ui-hidden'));
 });
-realLight = load('light', 'day') === 'real';
+lightMode = load('lightMode', 'auto');
+if (!['auto', 'day', 'dawn', 'dusk', 'night'].includes(lightMode)) lightMode = 'auto';
 
 function renderStatus() {
   const d = traffic.positionDelay();
@@ -272,11 +364,23 @@ $('t-labels').onclick = () => {
   traffic.setLabels(on);
   $('t-labels').classList.toggle('on', on);
 };
-$('t-sun').onclick = () => {
-  realLight = !realLight;
-  store('light', realLight ? 'real' : 'day');
-  applyLight();
+// lighting menu (sun button)
+$('t-sun').onclick = e => {
+  e.stopPropagation();
+  $('light-menu').hidden = !$('light-menu').hidden;
 };
+document.querySelectorAll('#light-menu [data-mode]').forEach(b => {
+  b.onclick = e => {
+    e.stopPropagation();
+    lightMode = b.dataset.mode;
+    store('lightMode', lightMode);
+    applyLight();
+    $('light-menu').hidden = true;
+  };
+});
+document.addEventListener('click', e => {
+  if (!$('light-menu').hidden && !$('light-menu').contains(e.target)) $('light-menu').hidden = true;
+});
 $('t-world').onclick = () => {
   select(null);
   const c = viewer.camera.positionCartographic;

@@ -10,6 +10,29 @@ const MAX_CONCURRENT = 3;
 const MAX_TILES = 40;            // cached tile primitives
 const SHOW_BELOW_M = 14000;      // camera height above ground under which buildings are drawn
 
+// ------------------------------------------------------------ night light styles
+const lightStyle = (hex, size, glowAlpha, glowW) => {
+  const c = Cesium.Color.fromCssColorString(hex);
+  return { c, s: size, o: c.withAlpha(glowAlpha), w: glowW };
+};
+// pinpoints, like real lights seen from altitude (a soft 1 px halo, not blobs)
+const L_SODIUM = lightStyle('#ffae55', 1.6, 0.22, 1.2);       // residential street lights
+const L_LED = lightStyle('#fff2dc', 1.8, 0.22, 1.2);          // main roads
+const L_WINDOW = lightStyle('#ffcf7a', 1.3, 0.15, 0.8);
+const L_WINDOW_COOL = lightStyle('#dfe9ff', 1.3, 0.15, 0.8);
+const L_RWY = lightStyle('#ffffff', 2.0, 0.25, 1.2);
+const L_RWY_CL = lightStyle('#f3f6ff', 1.2, 0.15, 0.6);
+const L_TWY = lightStyle('#3dff80', 1.4, 0.2, 0.8);
+const L_FLOOD = lightStyle('#fff0cf', 3.0, 0.3, 2.5);         // apron floodlight masts
+const LIGHT_SCALE = new Cesium.NearFarScalar(300, 1.35, 15000, 0.45);
+const LIGHT_FADE = new Cesium.NearFarScalar(25000, 1, 60000, 0);
+// street-light spacing per OpenMapTiles road class (metres); both = poles on both sides
+const ROAD_SPACING = {
+  motorway: { m: 55, white: true, both: true }, trunk: { m: 50, white: true, both: true },
+  primary: { m: 40, white: true }, secondary: { m: 38 }, tertiary: { m: 36 },
+  minor: { m: 34 }, service: { m: 45 },
+};
+
 const { Cartesian3, Color, PolygonHierarchy, PolygonGeometry, GeometryInstance,
         ColorGeometryInstanceAttribute, PerInstanceColorAppearance, Primitive } = Cesium;
 
@@ -55,9 +78,13 @@ function packed(buf) {
   return out;
 }
 
-/** -> { extent, features: [{ props, polygons: [[outer, hole, ...], ...] }] } for the building layer. */
-function decodeBuildings(buf) {
+const WANT_LAYERS = new Set(['building', 'transportation', 'aeroway']);
+
+/** -> { extent, building: [...], transportation: [...], aeroway: [...] };
+ *  features are { props, polygons: [[outer, hole...], ...] } or { props, lines: [[pt...], ...] } */
+function decodeTile(buf) {
   const tile = new Pbf(buf);
+  const out = { extent: 4096, building: [], transportation: [], aeroway: [] };
   while (tile.p < buf.length) {
     const t = tile.varint();
     if (t >> 3 !== 3 || (t & 7) !== 2) { tile.skip(t & 7); continue; }
@@ -73,8 +100,9 @@ function decodeBuildings(buf) {
       else if (f === 5) extent = L.varint();
       else L.skip(lt & 7);
     }
-    if (name !== 'building') continue;
-    const features = [];
+    if (!WANT_LAYERS.has(name)) continue;
+    out.extent = extent;
+    const features = out[name] = [];
     for (const fb of feats) {
       const F = new Pbf(fb);
       let tags = [], type = 0, geom = [];
@@ -85,14 +113,29 @@ function decodeBuildings(buf) {
         else if (f === 4) geom = packed(F.bytes());
         else F.skip(ft & 7);
       }
-      if (type !== 3) continue;
+      if (type !== 3 && type !== 2) continue;
       const props = {};
       for (let i = 0; i < tags.length; i += 2) props[keys[tags[i]]] = vals[tags[i + 1]];
-      features.push({ props, polygons: rings(geom) });
+      if (type === 3) features.push({ props, polygons: rings(geom) });
+      else features.push({ props, lines: lines(geom) });
     }
-    return { extent, features };
   }
-  return { extent: 4096, features: [] };
+  return out;
+}
+
+function lines(g) {
+  const all = [];
+  let x = 0, y = 0, line = null;
+  for (let i = 0; i < g.length;) {
+    const c = g[i++], cmd = c & 7, n = c >> 3;
+    if (cmd === 1 || cmd === 2) {
+      for (let k = 0; k < n; k++) {
+        x += zz(g[i++]); y += zz(g[i++]);
+        if (cmd === 1) { line = [[x, y]]; all.push(line); } else line.push([x, y]);
+      }
+    }
+  }
+  return all;
 }
 
 function rings(g) {
@@ -136,6 +179,10 @@ export class Buildings {
     this.inflight = 0;
     this.url = null;
     this.collection = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
+    this.lightsCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
+    this.lightsCol.show = false;
+    this.night = 0;
+    this.inRange = false;
     fetch(TILEJSON).then(r => r.json()).then(j => { this.url = j.tiles[0]; }).catch(e => console.warn('buildings', e));
     setInterval(() => this.update(), 500);
   }
@@ -154,12 +201,21 @@ export class Buildings {
     return { lon: Cesium.Math.toDegrees(carto.longitude), lat: Cesium.Math.toDegrees(carto.latitude) };
   }
 
+  /** 0 day … 1 night: street / window / airport lights show from dusk on. */
+  setNight(n) {
+    this.night = n;
+    this.lightsCol.show = n > 0.12 && this.inRange;
+  }
+
   update() {
-    if (!this.enabled || !this.url || !this.viewer.scene.globe.show) return;
+    const lightsWanted = (this.night || 0) > 0.12;
+    if ((!this.enabled && !lightsWanted) || !this.url || !this.viewer.scene.globe.show) return;
     const cam = this.viewer.camera.positionCartographic;
     const ground = this.viewer.scene.globe.getHeight(cam) || 0;
     const agl = cam.height - ground;
-    this.collection.show = agl < SHOW_BELOW_M;
+    this.inRange = agl < SHOW_BELOW_M;
+    this.collection.show = this.enabled && this.inRange;
+    this.lightsCol.show = lightsWanted && this.inRange;
     if (agl >= SHOW_BELOW_M) return;
 
     const { lon, lat } = this.focus();
@@ -187,6 +243,7 @@ export class Buildings {
       const old = [...this.tiles].sort((a, b) => a[1].used - b[1].used).slice(0, this.tiles.size - MAX_TILES);
       for (const [k, t] of old) {
         if (t.prim) this.collection.remove(t.prim);
+        if (t.lights) this.lightsCol.remove(t.lights);
         this.tiles.delete(k);
       }
     }
@@ -199,18 +256,102 @@ export class Buildings {
       const [res, heights] = await Promise.all([fetch(url), loadTerrainTile(Z, x, y)]);
       if (!res.ok) { if (res.status >= 500) this.tiles.delete(key); return; }   // 404 = no data
       const buf = await gunzipIfNeeded(new Uint8Array(await res.arrayBuffer()));
-      const { extent, features } = decodeBuildings(buf);
-      const prim = this.build(x, y, extent, features, heights);
+      const d = decodeTile(buf);
+      const prim = this.build(x, y, d.extent, d.building, heights);
+      const lights = this.buildLights(x, y, d, heights);
       const t = this.tiles.get(key);
-      if (!t || !prim) { prim?.destroy(); return; }
-      t.prim = prim;
-      this.collection.add(prim);
+      if (!t) { prim?.destroy(); lights?.destroy(); return; }
+      if (prim) { t.prim = prim; this.collection.add(prim); }
+      if (lights) { t.lights = lights; this.lightsCol.add(lights); }
     } catch (e) {
       this.tiles.delete(key);              // network hiccup: the next update() tries again
       console.warn('buildings tile', x, y, e);
     } finally {
       this.inflight--;
     }
+  }
+
+  /** Night lights for one tile, from OSM roads, buildings and airport features. */
+  buildLights(x, y, d, heights) {
+    const ext = d.extent;
+    const toLon = px => (x + px / ext) / N * 360 - 180;
+    const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
+    const ground = (px, py) => {
+      if (!heights) return 0;
+      const u = Math.min(255, Math.max(0, Math.floor(px / ext * 256)));
+      const v = Math.min(255, Math.max(0, Math.floor(py / ext * 256)));
+      return heights[v * 256 + u];
+    };
+    const inside = (px, py) => px >= 0 && py >= 0 && px < ext && py < ext;
+    const latC = toLat(ext / 2);
+    const mpp = 40075016.7 * Math.cos(latC * Math.PI / 180) / N / ext;    // metres per tile unit
+    const pc = new Cesium.PointPrimitiveCollection();
+    let n = 0;
+    const add = (px, py, lift, style) => {
+      if (!inside(px, py) || n > 14000) return;
+      n++;
+      pc.add({
+        position: Cartesian3.fromDegrees(toLon(px), toLat(py), ground(px, py) + lift),
+        color: style.c, pixelSize: style.s, outlineColor: style.o, outlineWidth: style.w,
+        scaleByDistance: LIGHT_SCALE, translucencyByDistance: LIGHT_FADE,
+      });
+    };
+    // points every `spacing` metres along a polyline, perpendicular offset `off` metres (+ = left)
+    const along = (line, spacing, off, lift, style, phase = 0) => {
+      const step = spacing / mpp, o = off / mpp;
+      let carry = (phase % 1) * step;
+      for (let i = 1; i < line.length; i++) {
+        const [x0, y0] = line[i - 1], [x1, y1] = line[i];
+        const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
+        if (!len) continue;
+        const nx = -dy / len, ny = dx / len;
+        for (let t = carry; t < len; t += step) {
+          add(x0 + dx * t / len + nx * o, y0 + dy * t / len + ny * o, lift, style);
+        }
+        carry = (carry - len) % step;
+        if (carry < 0) carry += step;
+      }
+    };
+
+    // street lights
+    for (const f of d.transportation) {
+      const sp = ROAD_SPACING[f.props.class];
+      if (!sp || !f.lines || f.props.brunnel === 'tunnel') continue;
+      const style = sp.white ? L_LED : L_SODIUM;
+      for (const ln of f.lines) along(ln, sp.m, sp.both ? 9 : 0, 8, style, (ln[0][0] * 0.37) % 1);
+      if (sp.both) for (const ln of f.lines) along(ln, sp.m, -9, 8, style, (ln[0][1] * 0.53) % 1);
+    }
+    // lit windows: most buildings show one or two lights on their roof line (as seen from above)
+    for (const f of d.building) {
+      if (f.props.hide_3d) continue;
+      const h = Math.max(3, +f.props.render_height || 8);
+      for (const poly of f.polygons) {
+        const r = poly[0];
+        let sx = 0, sy = 0;
+        for (const p of r) { sx += p[0]; sy += p[1]; }
+        sx /= r.length; sy /= r.length;
+        const hash = Math.abs(Math.sin(sx * 12.9898 + sy * 78.233) * 43758.5453) % 1;
+        if (hash > 0.45) continue;                          // a bit over half the buildings dark
+        add(sx, sy, h + 0.6, hash < 0.08 ? L_WINDOW_COOL : L_WINDOW);
+        if (h > 14 && hash < 0.4) add(r[0][0] * 0.3 + sx * 0.7, r[0][1] * 0.3 + sy * 0.7, h * 0.6, L_WINDOW);
+      }
+    }
+    // airports
+    for (const f of d.aeroway) {
+      const cls = f.props.class;
+      if (f.lines) {
+        if (cls === 'runway') for (const ln of f.lines) {
+          along(ln, 60, 23, 0.8, L_RWY); along(ln, 60, -23, 0.8, L_RWY); along(ln, 30, 0, 0.6, L_RWY_CL);
+        } else if (cls === 'taxiway') for (const ln of f.lines) along(ln, 30, 0, 0.6, L_TWY);
+      } else if (f.polygons) {
+        for (const poly of f.polygons) {
+          if (cls === 'apron') along(poly[0], 90, 0, 22, L_FLOOD);
+          else if (cls === 'runway') along(poly[0], 60, 0, 0.8, L_RWY);
+        }
+      }
+    }
+    if (!n) { pc.destroy(); return null; }
+    return pc;
   }
 
   build(x, y, extent, features, heights) {

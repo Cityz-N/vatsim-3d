@@ -229,17 +229,38 @@ export class Traffic {
     const self = this;
     const scratch = new Cartesian3();
     const hpr = new HeadingPitchRoll();
+    // terrain height under the aircraft, refreshed twice a second (only aircraft with a model ask)
+    let gh = null, ghAt = 0;
+    const ground = (lat, lon) => {
+      const t = performance.now();
+      if (t - ghAt > 500) {
+        ghAt = t;
+        const h = self.viewer.scene.globe.show
+          ? self.viewer.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lon, lat)) : undefined;
+        gh = h === undefined ? null : h;
+      }
+      return gh;
+    };
+    s.groundAt = ground;
     const position = new CallbackProperty((time, result) => {
       const [lat, lon, alt] = self.state(s, self.now());
+      let a = alt + self.altOffset;
+      // Between updates the descent rate keeps being applied; at touchdown that would push the aircraft
+      // tens of metres into the runway until the next update says "on ground". Never below the terrain.
+      s.clamped = false;
+      if (!s.onGround) {
+        const g = s.near ? ground(lat, lon) : null;
+        if (g !== null && a < g + 0.5) { a = g + 0.5; s.clamped = true; }
+      }
       // on the ground the model is clamped to terrain; the reported altitude (field elevation) keeps
       // camera targets (follow/chase) at the right height
-      return Cartesian3.fromDegrees(lon, lat, alt + self.altOffset, undefined, result);
+      return Cartesian3.fromDegrees(lon, lat, a, undefined, result);
     }, false);
     const orientation = new CallbackProperty((time, result) => {
       const [lat, lon, alt, hdg] = self.state(s, self.now());
       Cartesian3.fromDegrees(lon, lat, alt, undefined, scratch);
       hpr.heading = CMath.toRadians(hdg - 90);       // model nose is +X; Cesium heading 0 = east
-      if (s.onGround) { hpr.pitch = 0; hpr.roll = 0; }
+      if (s.onGround || s.clamped) { hpr.pitch = 0; hpr.roll = 0; }      // rolling out / touched down
       else {
         const v = Math.max(30, s.gs * KT);
         hpr.pitch = Math.atan2(Math.max(-25, Math.min(25, s.vs)), v) + CMath.toRadians(2.5);

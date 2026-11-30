@@ -224,6 +224,19 @@ body.ui-hidden .tools { right: 16px !important; }
 [data-theme="dark"] .pop .audio { color: var(--ink); }
 [data-theme="dark"] .credits { color: rgba(220, 235, 255, .7); text-shadow: 0 1px 2px rgba(0, 0, 0, .8); }
 
+.tools { overflow: visible; }
+.light-menu { right: 60px; bottom: 0; width: 210px; padding: 8px; border-radius: 16px; z-index: 14;
+              background: linear-gradient(145deg, rgba(255, 255, 255, .95), rgba(240, 248, 255, .92)); }
+.lm-title { font-size: 11.5px; color: var(--soft); padding: 4px 8px 6px; }
+.light-menu button { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 7px 10px;
+                     border: 0; border-radius: 10px; background: none; font: inherit; color: var(--ink); cursor: pointer; text-align: left; }
+.light-menu button b { font-size: 13.5px; font-weight: 600; }
+.light-menu button span { font-size: 11.5px; color: var(--soft); }
+.light-menu button:hover { background: rgba(61, 134, 255, .09); }
+.light-menu button.on { background: var(--grad); color: #fff; }
+.light-menu button.on span { color: rgba(255, 255, 255, .85); }
+[data-theme="dark"] .light-menu { background: linear-gradient(145deg, rgba(20, 34, 58, .97), rgba(12, 23, 42, .96)); }
+
 .credits { position: absolute; z-index: 10; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 11px; color: rgba(15, 42, 74, .65);
            white-space: nowrap; text-shadow: 0 1px 2px rgba(255, 255, 255, .8); }
 .credits a { color: inherit; }
