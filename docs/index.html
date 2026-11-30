@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>VATSIM 3D — live traffic</title>
+  <meta name="description" content="Live VATSIM traffic on a 3D globe: real aircraft models and airline liveries, 3D airports, satellite imagery. Runs in the browser, no account.">
+  <meta property="og:title" content="VATSIM 3D — live traffic">
+  <meta property="og:description" content="Live VATSIM traffic on a 3D globe with real aircraft models, liveries and 3D airports.">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#dcebf8">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237cc8ff'/%3E%3Cstop offset='1' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath transform='translate(4 4) rotate(45 12 12)' fill='%23fff' d='M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V8.5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Widgets/widgets.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script src="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Cesium.js"></script>
+</head>
+<body>
+  <div id="globe"></div>
+
+  <!-- top bar: brand + search + live status -->
+  <header class="glass bar">
+    <div class="brand">
+      <span class="logo"><svg viewBox="0 0 24 24"><path d="M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V8.5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z"/></svg></span>
+      <span class="name">VATSIM <b>3D</b></span>
+    </div>
+    <form id="search" autocomplete="off">
+      <svg class="mag" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      <input id="q" placeholder="Callsign, airport or CID" spellcheck="false" aria-label="Search">
+      <kbd>/</kbd>
+      <div id="suggest" class="glass suggest" hidden></div>
+    </form>
+    <button class="live" id="live" title="About the delay"><span class="dot"></span><span id="status">Connecting…</span></button>
+    <div class="glass pop" id="delay-pop" hidden>
+      <b>Why the delay?</b>
+      <p>VATSIM publishes pilot positions about every 15 seconds, and they are already a few seconds old
+         when published. Right now a typical position is <strong id="pop-delay">—</strong> old.</p>
+      <p>Between updates, aircraft are moved along their speed, heading and climb so they keep flying
+         smoothly, but <strong>new manoeuvres</strong> (a turn, a takeoff, a level-off) only show up once
+         the next update arrives.</p>
+      <p class="audio"><svg viewBox="0 0 24 24"><path d="M4 14v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="13" width="4" height="7" rx="2"/><rect x="17" y="13" width="4" height="7" rx="2"/></svg>
+         <span>Listening on <a href="https://listen.vatsim.net/" target="_blank" rel="noopener">listen.vatsim.net</a>?
+         Audio is live, so you will hear ATC instructions before you see the aircraft follow them.</span></p>
+    </div>
+  </header>
+
+  <div class="glass notice" id="audio-notice" hidden>
+    <svg viewBox="0 0 24 24"><path d="M4 14v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="13" width="4" height="7" rx="2"/><rect x="17" y="13" width="4" height="7" rx="2"/></svg>
+    <div>
+      <b>Listening to ATC at the same time?</b>
+      <span>Audio on <a href="https://listen.vatsim.net/" target="_blank" rel="noopener">listen.vatsim.net</a> is live.
+      Aircraft here follow VATSIM's position updates, which run about <strong id="notice-delay">5–25 s</strong> behind:
+      you will hear an instruction before you see the aircraft react.</span>
+    </div>
+    <button class="pill" id="notice-ok">Got it</button>
+  </div>
+
+  <!-- selected aircraft -->
+  <aside id="info" class="glass info" hidden>
+    <div class="info-head">
+      <div>
+        <div class="chip" id="i-type">—</div>
+        <div class="cs" id="i-cs"></div>
+        <div class="sub" id="i-model"></div>
+      </div>
+      <button class="icon-btn" id="info-close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="route">
+      <div class="apt"><b id="i-dep">----</b><span id="i-dep-n"></span></div>
+      <div class="track"><div class="fill" id="i-prog"></div><div class="plane" id="i-plane">
+        <svg viewBox="0 0 24 24"><path d="M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V8.5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z"/></svg></div></div>
+      <div class="apt r"><b id="i-arr">----</b><span id="i-arr-n"></span></div>
+    </div>
+
+    <div class="tiles">
+      <div class="tile"><span>Altitude</span><b id="i-alt">—</b><em>ft</em></div>
+      <div class="tile"><span>Ground speed</span><b id="i-gs">—</b><em>kt</em></div>
+      <div class="tile"><span>Heading</span><b id="i-hdg">—</b><em>°</em></div>
+      <div class="tile"><span>Vertical</span><b id="i-vs">—</b><em>ft/min</em></div>
+    </div>
+
+    <div class="spark-wrap">
+      <div class="spark-title"><span>Altitude</span><span id="i-spark-r">since page load</span></div>
+      <svg id="i-spark" viewBox="0 0 280 54" preserveAspectRatio="none"></svg>
+    </div>
+
+    <dl class="rows">
+      <dt>Squawk</dt><dd id="i-sq">—</dd>
+      <dt>CID</dt><dd id="i-cid">—</dd>
+      <dt>Distance to go</dt><dd id="i-dtg">—</dd>
+    </dl>
+
+    <div class="btns">
+      <button class="pill" id="b-follow">Follow</button>
+      <button class="pill" id="b-cockpit">Chase view</button>
+    </div>
+  </aside>
+
+  <!-- network overview -->
+  <section id="net" class="glass net">
+    <div class="net-top">
+      <div><span class="lbl">Pilots online</span><b id="n-pilots">—</b></div>
+      <div class="split">
+        <div><i class="air"></i><span id="n-air">—</span> airborne</div>
+        <div><i class="gnd"></i><span id="n-gnd">—</span> on ground</div>
+      </div>
+    </div>
+    <div class="bar2"><div id="n-bar"></div></div>
+    <div class="lbl busiest">Busiest airports <button class="icon-btn mini" id="net-toggle" title="Collapse" aria-label="Collapse">
+      <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>
+    <ol id="n-busy"></ol>
+  </section>
+
+  <!-- view controls -->
+  <nav class="glass tools">
+    <button class="icon-btn" id="t-north" title="Face north"><svg viewBox="0 0 24 24"><path d="M12 3l4 9h-8z" class="fillp"/><path d="M12 21l-4-9h8z"/></svg></button>
+    <button class="icon-btn" id="t-top" title="Look straight down"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5" class="fillp"/></svg></button>
+    <button class="icon-btn on" id="t-labels" title="Callsign labels"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="10" rx="3"/><path d="M8 12h8"/></svg></button>
+    <button class="icon-btn on" id="t-bldg" title="3D buildings"><svg viewBox="0 0 24 24"><path d="M4 20V9l5-3v14M9 20V4l7 3v13M16 20v-9l4 2v7M3 20h18"/></svg></button>
+    <button class="icon-btn" id="t-sun" title="Real day / night"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg></button>
+    <button class="icon-btn" id="t-world" title="Whole world"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/></svg></button>
+  </nav>
+
+  <footer class="credits">
+    <a href="https://vatsim.net" target="_blank" rel="noopener">VATSIM</a> live data ·
+    <a href="https://github.com/vatsimnetwork/vatspy-data-project" target="_blank" rel="noopener">VATSpy</a> airports ·
+    <a href="https://www.flightgear.org" target="_blank" rel="noopener">FlightGear</a> models (GPL) ·
+    Esri imagery · Terrarium terrain ·
+    buildings <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>
+    <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>
+    <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> ·
+    not for real-world navigation
+  </footer>
+
+  <div class="hint glass" id="hint">Left-drag move · Right-drag rotate · Wheel zoom</div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,440 @@
+import { CONFIG } from './config.js';
+import { createTerrain } from './terrain.js';
+import { loadManifest } from './models.js';
+import { Traffic } from './traffic.js';
+import { Buildings } from './buildings.js';
+
+const $ = id => document.getElementById(id);
+const { Cartesian3, Math: CMath, HeadingPitchRange, BoundingSphere, Matrix4 } = Cesium;
+
+// ---------------------------------------------------------------- viewer
+const viewer = new Cesium.Viewer('globe', {
+  baseLayer: false,
+  baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+  navigationHelpButton: false, animation: false, timeline: false, infoBox: false,
+  fullscreenButton: false, selectionIndicator: true, scene3DOnly: true,
+  requestRenderMode: false,
+});
+const scene = viewer.scene;
+// Lighting: daylight everywhere by default (a VATSIM evening in Europe would otherwise be a black
+// globe); models lit from the camera. The sun button switches to real day/night.
+scene.globe.enableLighting = false;
+const ATM = Cesium.DynamicAtmosphereLightingType;
+if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;   // daylight sky/haze everywhere
+const camLight = new Cesium.DirectionalLight({ direction: new Cartesian3(0, 0, -1), intensity: 2.2 });
+const sunLight = new Cesium.SunLight();
+scene.light = camLight;
+scene.preRender.addEventListener(() => {
+  if (scene.light === camLight) {
+    // from above-behind the camera, so models get some shading instead of flat front light
+    Cartesian3.add(viewer.camera.directionWC, Cartesian3.multiplyByScalar(viewer.camera.upWC, -0.45, new Cartesian3()), camLight.direction);
+    Cartesian3.normalize(camLight.direction, camLight.direction);
+  }
+});
+scene.globe.depthTestAgainstTerrain = true;
+scene.fog.density = 1.5e-4;
+scene.globe.maximumScreenSpaceError = 1.6;   // a bit sharper terrain/imagery than default
+viewer.clock.shouldAnimate = true;
+
+// Mouse: left-drag moves the map (X/Y), right-drag rotates/tilts, wheel zooms.
+// Touch keeps Cesium's defaults (one finger move, pinch zoom, two-finger rotate/tilt).
+{
+  const ctl = scene.screenSpaceCameraController;
+  const E = Cesium.CameraEventType, K = Cesium.KeyboardEventModifier;
+  ctl.rotateEventTypes = E.LEFT_DRAG;                         // on the globe this is "move the map"
+  ctl.translateEventTypes = E.LEFT_DRAG;
+  ctl.tiltEventTypes = [E.RIGHT_DRAG, E.MIDDLE_DRAG, E.PINCH,
+                        { eventType: E.LEFT_DRAG, modifier: K.CTRL }];
+  ctl.zoomEventTypes = [E.WHEEL, E.PINCH];
+  ctl.lookEventTypes = { eventType: E.LEFT_DRAG, modifier: K.SHIFT };
+  ctl.inertiaSpin = 0.85;
+  ctl.inertiaZoom = 0.75;
+  viewer.canvas.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+async function setupGround() {
+  const params = new URLSearchParams(location.search);
+  const token = params.get('ion') || CONFIG.cesiumIonToken;
+  if (token) {
+    try {
+      Cesium.Ion.defaultAccessToken = token;
+      const tiles = await Cesium.createGooglePhotorealistic3DTileset();
+      scene.primitives.add(tiles);
+      scene.globe.show = false;
+      return 'google';
+    } catch (e) {
+      console.warn('Google 3D tiles unavailable, falling back', e);
+      scene.globe.show = true;
+    }
+  }
+  viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    maximumLevel: 19,
+    credit: 'Imagery: Esri, Maxar, Earthstar Geographics, GIS User Community',
+  }));
+  scene.terrainProvider = createTerrain();
+  return 'open';
+}
+
+// ---------------------------------------------------------------- airports (VATSpy data)
+let airports = [];
+const aptByIcao = new Map();
+async function loadAirports() {
+  try {
+    const txt = await (await fetch(CONFIG.airportsUrl)).text();
+    let on = false;
+    for (const line of txt.split(/\r?\n/)) {
+      if (line.startsWith('[')) { on = line.startsWith('[Airports]'); continue; }
+      if (!on || !line || line.startsWith(';')) continue;
+      const [icao, name, lat, lon, iata, , pseudo] = line.split('|');
+      if (pseudo === '1') continue;
+      const a = { icao, name, iata, lat: +lat, lon: +lon };
+      airports.push(a);
+      if (!aptByIcao.has(icao)) aptByIcao.set(icao, a);
+    }
+  } catch (e) { console.warn('airports', e); }
+}
+
+const NM = 1852;
+function distNm(lat1, lon1, lat2, lon2) {
+  const r = Math.PI / 180, dLat = (lat2 - lat1) * r, dLon = (lon2 - lon1) * r;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.sqrt(a)) / NM;
+}
+
+// ---------------------------------------------------------------- traffic
+const traffic = new Traffic(viewer, { onUpdate: () => { renderStatus(); renderInfo(); renderNet(); } });
+
+function renderStatus() {
+  const d = traffic.positionDelay();
+  if (d == null) return;
+  const s = Math.max(0, Math.round(d / 1000));
+  $('status').textContent = `Live · ${s} s delay`;
+  $('live').classList.toggle('slow', s > 45);          // feed stalled or tab was asleep
+  $('pop-delay').textContent = `${s} seconds`;
+}
+setInterval(renderStatus, 1000);
+
+// delay explanation (click the Live pill) + one-time notice for people listening to ATC audio
+$('live').onclick = e => {
+  e.stopPropagation();
+  const pop = $('delay-pop');
+  pop.hidden = !pop.hidden;
+  $('live').classList.toggle('on', !pop.hidden);
+  if (!pop.hidden && !$('audio-notice').hidden) dismissNotice();   // same message, read here
+};
+document.addEventListener('click', e => {
+  if (!$('delay-pop').hidden && !$('delay-pop').contains(e.target)) {
+    $('delay-pop').hidden = true;
+    $('live').classList.remove('on');
+  }
+});
+const NOTICE_KEY = 'vatsim3d.audioNoticeSeen';
+function dismissNotice() {
+  $('audio-notice').hidden = true;
+  try { localStorage.setItem(NOTICE_KEY, '1'); } catch { /* private mode */ }
+}
+{
+  let seen = false;
+  try { seen = localStorage.getItem(NOTICE_KEY) === '1'; } catch { /* private mode */ }
+  if (!seen) setTimeout(() => { if ($('delay-pop').hidden) $('audio-notice').hidden = false; }, 2500);
+  $('notice-ok').onclick = dismissNotice;
+}
+
+// ---------------------------------------------------------------- network card
+function renderNet() {
+  let air = 0, gnd = 0;
+  const moves = new Map();
+  for (const s of traffic.ac.values()) {
+    s.onGround ? gnd++ : air++;
+    const fp = s.pilot.flight_plan;
+    if (!fp) continue;
+    for (const k of [fp.departure, fp.arrival]) if (k) moves.set(k, (moves.get(k) || 0) + 1);
+  }
+  $('n-pilots').textContent = traffic.count.toLocaleString();
+  $('n-air').textContent = air.toLocaleString();
+  $('n-gnd').textContent = gnd.toLocaleString();
+  $('n-bar').style.width = `${(100 * air / Math.max(1, air + gnd)).toFixed(1)}%`;
+  const top = [...moves].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const max = top[0]?.[1] || 1;
+  const ol = $('n-busy');
+  ol.innerHTML = '';
+  for (const [icao, n] of top) {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="k"></span><div class="meter"><div></div></div><span class="v"></span>';
+    li.querySelector('.k').textContent = icao;
+    li.querySelector('.meter div').style.width = `${(100 * n / max).toFixed(0)}%`;
+    li.querySelector('.v').textContent = n;
+    li.title = aptByIcao.get(icao)?.name || icao;
+    li.onclick = () => { const a = aptByIcao.get(icao); if (a) flyToAirport(a); };
+    ol.appendChild(li);
+  }
+}
+$('net-toggle').onclick = () => $('net').classList.toggle('collapsed');
+
+// ---------------------------------------------------------------- tools
+$('t-north').onclick = () => {
+  const c = viewer.camera;
+  c.flyTo({ destination: c.positionWC.clone(), orientation: { heading: 0, pitch: c.pitch, roll: 0 }, duration: 0.8 });
+};
+$('t-top').onclick = () => {
+  const c = viewer.camera;
+  const ray = c.getPickRay(new Cesium.Cartesian2(viewer.canvas.clientWidth / 2, viewer.canvas.clientHeight / 2));
+  const target = scene.globe.pick(ray, scene);
+  if (!target) return;
+  const range = Cartesian3.distance(c.positionWC, target);
+  c.flyToBoundingSphere(new BoundingSphere(target, 1), {
+    offset: new HeadingPitchRange(c.heading, -CMath.PI_OVER_TWO + 0.0001, range), duration: 0.9 });
+};
+$('t-labels').onclick = () => {
+  const on = !traffic.labelsOn;
+  traffic.setLabels(on);
+  $('t-labels').classList.toggle('on', on);
+};
+$('t-sun').onclick = () => {
+  const real = scene.light !== sunLight;
+  scene.light = real ? sunLight : camLight;
+  scene.globe.enableLighting = real;
+  if (scene.atmosphere) scene.atmosphere.dynamicLighting = real ? ATM.SUNLIGHT : ATM.NONE;
+  $('t-sun').classList.toggle('on', real);
+};
+$('t-world').onclick = () => {
+  select(null);
+  const c = viewer.camera.positionCartographic;
+  viewer.camera.flyTo({ destination: Cartesian3.fromRadians(c.longitude, Math.max(-0.6, Math.min(0.9, c.latitude)), 1.4e7),
+                        orientation: { heading: 0, pitch: -CMath.PI_OVER_TWO, roll: 0 }, duration: 2 });
+};
+setTimeout(() => $('hint').classList.add('gone'), 7000);
+
+// ---------------------------------------------------------------- selection + info panel
+let selected = null;
+let chase = false;
+
+function renderInfo() {
+  if (!selected) { $('info').hidden = true; return; }
+  const s = selected.vatsim;
+  if (!traffic.ac.has(s.cs)) { select(null); return; }
+  const p = s.pilot, fp = p.flight_plan;
+  const snap = traffic.snapshot(s);
+  $('info').hidden = false;
+  $('i-cs').textContent = s.cs;
+  $('i-type').textContent = s.type || 'NO FPL';
+  $('i-model').textContent = s.model?.label || '';
+  $('i-alt').textContent = s.onGround ? 'GND' : Math.round(snap.alt / 0.3048).toLocaleString();
+  $('i-gs').textContent = p.groundspeed;
+  $('i-hdg').textContent = String(Math.round(snap.hdg)).padStart(3, '0');
+  const vs = Math.round(snap.vsFpm / 50) * 50;
+  $('i-vs').textContent = Math.abs(vs) < 100 ? '0' : (vs > 0 ? '+' : '−') + Math.abs(vs).toLocaleString();
+  $('i-sq').textContent = p.transponder || '—';
+  $('i-cid').textContent = p.cid || '—';
+
+  // route + progress
+  const dep = fp && aptByIcao.get(fp.departure), arr = fp && aptByIcao.get(fp.arrival);
+  $('i-dep').textContent = fp?.departure || '----';
+  $('i-arr').textContent = fp?.arrival || '----';
+  $('i-dep-n').textContent = dep?.name || '';
+  $('i-arr-n').textContent = arr?.name || '';
+  let prog = 0, dtg = null;
+  if (dep && arr) {
+    const a = distNm(dep.lat, dep.lon, snap.lat, snap.lon), b = distNm(snap.lat, snap.lon, arr.lat, arr.lon);
+    prog = a + b > 0 ? a / (a + b) : 0;
+    dtg = b;
+  }
+  $('i-prog').style.width = `${(prog * 100).toFixed(1)}%`;
+  $('i-plane').style.left = `${(prog * 100).toFixed(1)}%`;
+  $('i-dtg').textContent = dtg == null ? '—' : `${Math.round(dtg).toLocaleString()} nm`;
+  drawSpark(s.hist || []);
+}
+
+function drawSpark(hist) {
+  const svg = $('i-spark');
+  if (hist.length < 2) { svg.innerHTML = ''; return; }
+  const W = 280, H = 54, t0 = hist[0][0], t1 = hist[hist.length - 1][0];
+  let lo = Infinity, hi = -Infinity;
+  for (const [, a] of hist) { lo = Math.min(lo, a); hi = Math.max(hi, a); }
+  if (hi - lo < 500) { const m = (hi + lo) / 2; lo = m - 250; hi = m + 250; }
+  const x = t => ((t - t0) / Math.max(1, t1 - t0)) * W;
+  const y = a => H - 4 - ((a - lo) / (hi - lo)) * (H - 10);
+  const pts = hist.map(([t, a]) => `${x(t).toFixed(1)},${y(a).toFixed(1)}`);
+  const last = hist[hist.length - 1];
+  svg.innerHTML = `
+    <defs>
+      <linearGradient id="sg" x1="0" x2="0" y1="0" y2="1">
+        <stop offset="0" stop-color="#3d86ff" stop-opacity=".32"/><stop offset="1" stop-color="#7cc8ff" stop-opacity="0"/></linearGradient>
+      <linearGradient id="sl" x1="0" x2="1"><stop offset="0" stop-color="#7cc8ff"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+    </defs>
+    <polygon points="0,${H} ${pts.join(' ')} ${W},${H}" fill="url(#sg)" stroke="none"/>
+    <polyline points="${pts.join(' ')}" stroke="url(#sl)" stroke-width="2.2" fill="none" vector-effect="non-scaling-stroke"/>
+    <circle cx="${x(last[0])}" cy="${y(last[1])}" r="3.5" fill="#fff" stroke="#2563eb" stroke-width="2"/>`;
+  const mins = Math.round((t1 - t0) / 60000);
+  $('i-spark-r').textContent = mins >= 1 ? `last ${mins} min` : 'since page load';
+}
+setInterval(renderInfo, 1000);
+
+function select(entity) {
+  selected = entity;
+  traffic.pin(entity?.vatsim);               // selected aircraft keeps its 3D model at any distance
+  if (viewer.selectedEntity !== entity) viewer.selectedEntity = entity;
+  if (!entity) { setChase(false); viewer.trackedEntity = undefined; $('b-follow').classList.remove('on'); }
+  history.replaceState(null, '', entity ? '#' + entity.id : location.pathname + location.search);
+  renderInfo();
+}
+viewer.selectedEntityChanged.addEventListener(e => { if (e !== selected) select(e?.vatsim ? e : null); });
+$('info-close').onclick = () => select(null);
+
+$('b-follow').onclick = () => {
+  if (!selected) return;
+  setChase(false);
+  const on = viewer.trackedEntity !== selected;
+  viewer.trackedEntity = on ? selected : undefined;
+  $('b-follow').classList.toggle('on', on);
+};
+$('b-cockpit').onclick = () => {
+  if (!selected) return;
+  viewer.trackedEntity = undefined;
+  $('b-follow').classList.remove('on');
+  setChase(!chase);
+};
+function setChase(on) {
+  chase = on;
+  $('b-cockpit').classList.toggle('on', on);
+  if (!on) viewer.camera.lookAtTransform(Matrix4.IDENTITY);
+}
+scene.preRender.addEventListener(() => {
+  if (!chase || !selected) return;
+  const s = selected.vatsim;
+  const pos = selected.position.getValue(viewer.clock.currentTime);
+  if (!pos) return;
+  const snap = traffic.snapshot(s);
+  const range = Math.max(60, 3.2 * (s.model?.scale || 1) * 38);
+  const pitch = s.onGround ? -20 : -10;      // look down more on the ground, past the low-res horizon
+  viewer.camera.lookAt(pos, new HeadingPitchRange(CMath.toRadians(snap.hdg), CMath.toRadians(pitch), range));
+});
+
+// ---------------------------------------------------------------- search
+const q = $('q'), sug = $('suggest');
+let hits = [], cur = 0;
+
+function search(text) {
+  const t = text.trim().toUpperCase();
+  if (!t) return [];
+  const exact = [], out = [];
+  const route = s => { const fp = s.pilot.flight_plan; return fp ? `${s.type || ''} ${fp.departure || '?'}→${fp.arrival || '?'}` : s.type || ''; };
+
+  // CID: digits only (VATSIM CIDs are 6-7 digits; match from 3 digits up)
+  if (/^\d{3,}$/.test(t)) {
+    for (const s of traffic.ac.values()) {
+      const cid = String(s.pilot.cid || '');
+      if (cid === t) exact.push({ kind: 'cid', key: s.cs, sub: `CID ${cid}`, s });
+      else if (cid.startsWith(t) && out.length < 6) out.push({ kind: 'cid', key: s.cs, sub: `CID ${cid}`, s });
+    }
+    return [...exact, ...out].slice(0, 8);
+  }
+  if (t.length < 2) return [];
+  for (const s of traffic.ac.values()) {
+    if (s.cs === t) exact.push({ kind: 'flight', key: s.cs, sub: route(s), s });
+    else if (s.cs.startsWith(t) && out.length < 5) out.push({ kind: 'flight', key: s.cs, sub: route(s), s });
+  }
+  const apts = [];
+  for (const a of airports) {
+    if (a.icao === t || a.iata === t) exact.push({ kind: 'airport', key: a.icao, sub: a.name, a });
+    else if (apts.length < 4 && (a.icao.startsWith(t) || (t.length > 3 && a.name.toUpperCase().includes(t))))
+      apts.push({ kind: 'airport', key: a.icao, sub: a.name, a });
+  }
+  return [...exact, ...out, ...apts].slice(0, 8);
+}
+
+function showSuggest() {
+  hits = search(q.value);
+  cur = 0;
+  sug.hidden = !hits.length;
+  sug.innerHTML = '';
+  hits.forEach((h, i) => {
+    const d = document.createElement('div');
+    d.className = 'row' + (i === cur ? ' on' : '');
+    d.innerHTML = '<span class="kind"></span><span class="key"></span><span class="sub"></span>';
+    d.children[0].textContent = h.kind;
+    d.children[1].textContent = h.key;
+    d.children[2].textContent = h.sub;
+    d.onmousedown = ev => { ev.preventDefault(); go(h); };
+    sug.appendChild(d);
+  });
+}
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement !== q) { e.preventDefault(); q.focus(); }
+});
+q.addEventListener('input', showSuggest);
+q.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % Math.max(1, hits.length);
+    [...sug.children].forEach((c, i) => c.classList.toggle('on', i === cur));
+    return;
+  } else if (e.key === 'Escape') { sug.hidden = true; q.blur(); }
+});
+q.addEventListener('blur', () => setTimeout(() => (sug.hidden = true), 100));
+$('search').addEventListener('submit', e => { e.preventDefault(); if (hits[cur]) go(hits[cur]); });
+
+function go(h) {
+  sug.hidden = true;
+  q.value = '';
+  q.blur();
+  if (h.s) flyToAircraft(h.s.entity);
+  else flyToAirport(h.a);
+}
+
+function flyToAircraft(entity) {
+  select(entity);
+  viewer.trackedEntity = undefined;
+  setChase(false);
+  viewer.flyTo(entity, { duration: 2.5, offset: new HeadingPitchRange(CMath.toRadians(200), CMath.toRadians(-18), 900) })
+    .then(ok => { if (ok && selected === entity && !chase) { viewer.trackedEntity = entity; $('b-follow').classList.add('on'); } });
+}
+
+function flyToAirport(a) {
+  select(null);
+  history.replaceState(null, '', '#' + a.icao);
+  const c = Cartesian3.fromDegrees(a.lon, a.lat, 0);
+  viewer.camera.flyToBoundingSphere(new BoundingSphere(c, 1500), {
+    duration: 3, offset: new HeadingPitchRange(CMath.toRadians(20), CMath.toRadians(-32), 5500),
+  });
+}
+
+let buildings = null;
+
+// ---------------------------------------------------------------- boot
+(async function boot() {
+  viewer.camera.setView({
+    destination: Cartesian3.fromDegrees(CONFIG.start.lon, CONFIG.start.lat - 0.09, CONFIG.start.height),
+    orientation: { heading: 0, pitch: CMath.toRadians(-35), roll: 0 },
+  });
+  const mode = await setupGround();
+  document.body.dataset.ground = mode;
+  if (mode === 'open') {                     // Google photoreal tiles already contain buildings
+    buildings = new Buildings(viewer);
+    $('t-bldg').onclick = () => {
+      buildings.setEnabled(!buildings.enabled);
+      $('t-bldg').classList.toggle('on', buildings.enabled);
+    };
+  } else $('t-bldg').hidden = true;
+  await loadManifest();
+  traffic.start();
+  await loadAirports();
+
+  renderNet();
+  // deep link: #EGLL, #BAW123 or #1234567 (CID)
+  const tag = decodeURIComponent(location.hash.slice(1)).toUpperCase();
+  if (tag) {
+    const tryLink = () => {
+      const s = traffic.ac.get(tag) ||
+        (/^\d+$/.test(tag) ? [...traffic.ac.values()].find(x => String(x.pilot.cid) === tag) : null);
+      if (s) return flyToAircraft(s.entity);
+      const a = airports.find(x => x.icao === tag);
+      if (a) return flyToAirport(a);
+      if (!traffic.count) setTimeout(tryLink, 1000);
+    };
+    tryLink();
+  }
+})();
+
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; } };   // handy in the console
