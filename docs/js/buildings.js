@@ -1,8 +1,8 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=e18fbf9754';
-import { setVectorTilesUrl } from './prefetch.js?v=e18fbf9754';
+import { loadTile as loadTerrainTile } from './terrain.js?v=a8ca33e91e';
+import { setVectorTilesUrl } from './prefetch.js?v=a8ca33e91e';
 
 const Z = 14;
 const N = 2 ** Z;
