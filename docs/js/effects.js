@@ -107,7 +107,7 @@ export class Effects {
   /** Height above ground (m), from the loaded terrain; null if unknown. */
   agl(s, lat, lon, alt) {
     const h = this.viewer.scene.globe.getHeight(Cartographic.fromDegrees(lon, lat, 0, this._c));
-    return h === undefined ? null : alt - h;
+    return h === undefined ? null : alt + (s.geoid || 0) - h;
   }
 
   gearWanted(s) {

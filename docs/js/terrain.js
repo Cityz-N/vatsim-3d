@@ -1,6 +1,11 @@
 // Account-free terrain: AWS Open Data "Terrarium" elevation tiles (Mapzen / Tilezen, public).
 // Heights are metres above mean sea level; aircraft altitudes are MSL too, so both stay consistent.
-const MAX_Z = 14;            // terrarium goes to 15; 14 (~9 m) is plenty and halves the requests
+import { geoidEnabled, geoidHeight } from './geoid.js?v=d39b8bb536';
+
+// Terrarium goes to zoom 15 (~4.8 m at the equator, finer where the source is: US 3-10 m, parts of Europe,
+// NZ...). High performance mode uses 15; the others 14 (~9.5 m, a quarter of the downloads).
+let MAX_Z = 14;
+export function setTerrainMaxZ(z) { MAX_Z = z; }
 const SIZE = 65;
 
 const cache = new Map();     // "z/x/y" -> Promise<Float32Array(256*256) | null>
@@ -66,9 +71,17 @@ export function loadTile(z, x, y) {
       if (!img || img.w !== 256 || img.h !== 256) return null;
       const d = img.rgb;
       const hts = new Float32Array(256 * 256);
+      // on Cesium World Terrain / Google ground, heights are ellipsoidal: add the geoid height (tile centre;
+      // it changes by well under a metre across a tile at the zoom levels used for scenery)
+      let off = 0;
+      if (geoidEnabled()) {
+        const n = 2 ** z;
+        const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + 0.5) / n))) * 180 / Math.PI;
+        off = geoidHeight(lat, (x + 0.5) / n * 360 - 180);
+      }
       for (let i = 0; i < hts.length; i++) {
         const v = d[i * 3] * 256 + d[i * 3 + 1] + d[i * 3 + 2] / 256 - 32768;
-        hts[i] = v < 0 ? 0 : v;                      // flatten the sea floor
+        hts[i] = (v < 0 ? 0 : v) + off;              // flatten the sea floor
       }
       return hts;
     })

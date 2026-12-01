@@ -5,8 +5,9 @@
 //    selection and camera tracking keep working, plus one point in a shared PointPrimitiveCollection;
 //  - only the nearest aircraft (within modelRangeKm, at most MAX_MODELS, plus the selected one) get
 //    model + label graphics attached. The near set is re-evaluated every NEAR_MS.
-import { CONFIG } from './config.js?v=63d7a61c3a';
-import { resolveModel, typeCode } from './models.js?v=63d7a61c3a';
+import { CONFIG } from './config.js?v=d39b8bb536';
+import { resolveModel, typeCode } from './models.js?v=d39b8bb536';
+import { geoidHeight } from './geoid.js?v=d39b8bb536';
 
 const R = 6371008.8;
 const KT = 0.514444;
@@ -188,6 +189,7 @@ export class Traffic {
       if (ground !== s.onGround) { s.onGround = ground; this.setGround(s); }
     }
     s.pilot = p;
+    s.geoid = geoidHeight(p.latitude, p.longitude);         // 0 unless the ground is ellipsoid-based
     // destination tracking: remember the first arrival seen; a later amendment to another
     // airport while airborne is treated as a diversion
     const arr = p.flight_plan?.arrival || null;
@@ -244,7 +246,7 @@ export class Traffic {
     s.groundAt = ground;
     const position = new CallbackProperty((time, result) => {
       const [lat, lon, alt] = self.state(s, self.now());
-      let a = alt + self.altOffset;
+      let a = alt + self.altOffset + (s.geoid || 0);         // + geoid height on Cesium/Google ground
       // Between updates the descent rate keeps being applied; at touchdown that would push the aircraft
       // tens of metres into the runway until the next update says "on ground". Never below the terrain.
       s.clamped = false;

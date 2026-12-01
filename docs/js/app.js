@@ -1,12 +1,13 @@
-import { CONFIG } from './config.js?v=63d7a61c3a';
-import { createTerrain } from './terrain.js?v=63d7a61c3a';
-import { loadManifest } from './models.js?v=63d7a61c3a';
-import { Traffic } from './traffic.js?v=63d7a61c3a';
-import { Buildings, setPerf } from './buildings.js?v=63d7a61c3a';
-import { Effects } from './effects.js?v=63d7a61c3a';
-import { flyCinematic, cancelFlight } from './fly.js?v=63d7a61c3a';
-import { Cars } from './cars.js?v=63d7a61c3a';
-import { warmWorld } from './prefetch.js?v=63d7a61c3a';
+import { CONFIG } from './config.js?v=d39b8bb536';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=d39b8bb536';
+import { enableGeoid } from './geoid.js?v=d39b8bb536';
+import { loadManifest } from './models.js?v=d39b8bb536';
+import { Traffic } from './traffic.js?v=d39b8bb536';
+import { Buildings, setPerf } from './buildings.js?v=d39b8bb536';
+import { Effects } from './effects.js?v=d39b8bb536';
+import { flyCinematic, cancelFlight } from './fly.js?v=d39b8bb536';
+import { Cars } from './cars.js?v=d39b8bb536';
+import { warmWorld } from './prefetch.js?v=d39b8bb536';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -233,22 +234,45 @@ $('ion-clear').onclick = e => {
   location.reload();
 };
 $('ion-token').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('ion-save').click(); });
+document.querySelectorAll('input[name="ion-mode"]').forEach(r => {
+  r.checked = r.value === load('ionMode', 'google');
+  r.addEventListener('click', e => e.stopPropagation());
+  r.addEventListener('change', () => {
+    store('ionMode', r.value);
+    if (load('ionToken', '')) location.reload();             // switch now if a token is saved
+  });
+});
 
+let usingWorldTerrain = false;
 async function setupGround() {
   const params = new URLSearchParams(location.search);
   // a visitor's own token (gear menu, stored in this browser only), a ?ion= link, or the site config
   const token = params.get('ion') || load('ionToken', '') || CONFIG.cesiumIonToken;
-  if (token) {
+  const ionMode = load('ionMode', 'google');                 // 'google' or 'terrain'
+  let worldTerrain = null;
+  if (token && ionMode === 'google') {
     try {
       Cesium.Ion.defaultAccessToken = token;
       const tiles = await Cesium.createGooglePhotorealistic3DTileset();
+      await enableGeoid();                                   // Google tiles are ellipsoid-based
       scene.primitives.add(tiles);
       scene.globe.show = false;
-      ionStatus('ok', 'Active: Google 3D is using your token.');
+      ionStatus('ok', 'Active: Google photorealistic 3D, using your token.');
       return 'google';
     } catch (e) {
       console.warn('Google 3D tiles unavailable, falling back', e);
       scene.globe.show = true;
+      ionStatus('bad', 'That token did not work (wrong, expired or quota used up). Showing the free view.');
+    }
+  } else if (token && ionMode === 'terrain') {
+    try {
+      Cesium.Ion.defaultAccessToken = token;
+      worldTerrain = await Cesium.CesiumTerrainProvider.fromIonAssetId(1);   // Cesium World Terrain
+      await enableGeoid();                                   // our scenery heights must match it
+      ionStatus('ok', 'Active: Cesium World Terrain with our scenery, using your token.');
+    } catch (e) {
+      console.warn('Cesium World Terrain unavailable, falling back', e);
+      worldTerrain = null;
       ionStatus('bad', 'That token did not work (wrong, expired or quota used up). Showing the free view.');
     }
   }
@@ -276,7 +300,8 @@ async function setupGround() {
     blueLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#061733')));
     warmLayer.show = pinkLayer.show = blueLayer.show = false;
   } catch (e) { console.warn('grading layers', e); }
-  scene.terrainProvider = createTerrain();
+  scene.terrainProvider = worldTerrain || createTerrain();
+  usingWorldTerrain = !!worldTerrain;
   return 'open';
 }
 
@@ -458,6 +483,7 @@ function applyPerf(mode, rebuild = true) {
   traffic.maxModels = p.models;
   traffic.updateNear();
   setPerf(mode);
+  setTerrainMaxZ(mode === 'high' ? 15 : 14);     // finest Terrarium detail on High only (4x the tiles)
   if (rebuild && buildings) buildings.reset();
   document.querySelectorAll('#perf-menu [data-perf]').forEach(b => b.classList.toggle('on', b.dataset.perf === mode));
   $('t-perf').title = `Performance: ${mode}`;
