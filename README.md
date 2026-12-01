@@ -3,7 +3,7 @@
 Live VATSIM traffic on a 3D globe, in the browser. Real aircraft models with airline liveries,
 3D airport buildings, satellite imagery on real terrain. No account, no install, no server.
 
-**Open it:** `https://<your-github-name>.github.io/<repo-name>/`
+**Open it:** [https://cityz-n.github.io/vatsim-3d/](https://cityz-n.github.io/vatsim-3d/)
 
 - Left-drag moves the map, right-drag rotates, mouse wheel zooms
 - Search callsigns, airports (ICAO, IATA or name) or a pilot's CID; press `/` to search

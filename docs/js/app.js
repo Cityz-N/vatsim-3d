@@ -1,11 +1,11 @@
-import { CONFIG } from './config.js?v=14c09d5229';
-import { createTerrain } from './terrain.js?v=14c09d5229';
-import { loadManifest } from './models.js?v=14c09d5229';
-import { Traffic } from './traffic.js?v=14c09d5229';
-import { Buildings, setPerf } from './buildings.js?v=14c09d5229';
-import { Effects } from './effects.js?v=14c09d5229';
-import { flyCinematic, cancelFlight } from './fly.js?v=14c09d5229';
-import { Cars } from './cars.js?v=14c09d5229';
+import { CONFIG } from './config.js?v=c04d4130ac';
+import { createTerrain } from './terrain.js?v=c04d4130ac';
+import { loadManifest } from './models.js?v=c04d4130ac';
+import { Traffic } from './traffic.js?v=c04d4130ac';
+import { Buildings, setPerf } from './buildings.js?v=c04d4130ac';
+import { Effects } from './effects.js?v=c04d4130ac';
+import { flyCinematic, cancelFlight } from './fly.js?v=c04d4130ac';
+import { Cars } from './cars.js?v=c04d4130ac';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }

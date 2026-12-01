@@ -1,7 +1,7 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=14c09d5229';
+import { loadTile as loadTerrainTile } from './terrain.js?v=c04d4130ac';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -46,8 +46,8 @@ const MAX_LIGHT_TILES = CACHE.lightTiles;
 // Performance modes (set from app.js). Changes apply to tiles built afterwards; app.js calls reset().
 export const PERF_MODES = {
   low:    { buildR: 1, trees: 0,    treeDist: 0,    cars: 0,    lightRings: [{ z: 13, r: 1 }], jobMs: 3 },
-  medium: { buildR: 2, trees: 1600, treeDist: 2500, cars: 1200, lightRings: [{ z: 13, r: 2 }, { z: 12, r: 2, outer: true }], jobMs: 4 },
-  high:   { buildR: 2, trees: 4000, treeDist: 4500, cars: 3500, lightRings: [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }], jobMs: 6 },
+  medium: { buildR: 2, trees: 1600, treeDist: 2500, cars: 3000, lightRings: [{ z: 13, r: 2 }, { z: 12, r: 2, outer: true }], jobMs: 4 },
+  high:   { buildR: 2, trees: 4000, treeDist: 4500, cars: 8000, lightRings: [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }], jobMs: 6 },
 };
 export const PERF = { ...PERF_MODES.high };
 export function setPerf(mode) { Object.assign(PERF, PERF_MODES[mode] || PERF_MODES.high); }
@@ -381,6 +381,16 @@ export class Buildings {
         const pc = this.buildLights(x, y, ring, d, heights);
         if (pc) { t.pc = pc; this.lightsCol.add(pc); }
       });
+      // road lanes for the car lights (outer ring: skip roads an inner tile already provides)
+      this.jobs.push(() => {
+        const t = this.lightTiles.get(key);
+        if (!t) return;
+        const inner = ring.outer
+          ? (px, py) => this.lightTiles.has(`${ring.z + 1}/${Math.floor((x + px / d.extent) * 2)}/${Math.floor((y + py / d.extent) * 2)}`)
+          : null;
+        t.lanes = buildLanes(x, y, d, heights, ring.z, inner);
+        t.z = ring.z; t.tx = x; t.ty = y;
+      });
     } catch (e) {
       this.lightTiles.delete(key);
       console.warn('lights tile', key, e);
@@ -404,7 +414,6 @@ export class Buildings {
         const t = alive(); if (!t) return;
         const prim = this.build(x, y, d.extent, d.building, heights);
         if (prim) { t.prim = prim; this.collection.add(prim); }
-        t.lanes = buildLanes(x, y, d, heights);          // road geometry for the night car lights
         t.cx = x + 0.5; t.cy = y + 0.5;
       });
       if (PERF.trees) this.jobs.push(() => {
@@ -659,8 +668,9 @@ export class Buildings {
 const LANE_CLASSES = { motorway: 1, trunk: 1, primary: 1, secondary: 1, tertiary: 1, minor: 1 };
 
 /** Road polylines of a z14 tile in world coordinates, with per-segment lengths and "right" vectors. */
-function buildLanes(x, y, d, heights) {
+function buildLanes(x, y, d, heights, z = 14, skip = null) {
   const ext = d.extent;
+  const N = 2 ** z;
   const toLon = px => (x + px / ext) / N * 360 - 180;
   const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
   const ground = (px, py) => {
@@ -677,6 +687,8 @@ function buildLanes(x, y, d, heights) {
       // keep the part inside the tile (tiles overlap by a buffer)
       const pts = ln.filter(p => p[0] >= -64 && p[1] >= -64 && p[0] < ext + 64 && p[1] < ext + 64);
       if (pts.length < 2) continue;
+      const mid = pts[pts.length >> 1];
+      if (skip && skip(mid[0], mid[1])) continue;              // already covered by a finer tile
       const P = pts.map(p => Cartesian3.fromDegrees(toLon(p[0]), toLat(p[1]), ground(p[0], p[1]) + 1.2));
       const seg = [], right = [];
       let total = 0;

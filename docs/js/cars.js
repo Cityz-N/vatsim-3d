@@ -1,7 +1,7 @@
 // Night traffic: not car models, just their lights moving along the roads (headlights white when coming
 // towards the camera, taillights red when going away). Roads come from the building tiles (OSM via
 // OpenFreeMap). Busy roads get many more cars per km than small streets.
-import { PERF } from './buildings.js?v=14c09d5229';
+import { PERF } from './buildings.js?v=c04d4130ac';
 
 const { Cartesian3, Color, NearFarScalar } = Cesium;
 
@@ -18,7 +18,6 @@ const HEAD = Color.fromCssColorString('#fff4dc');
 const TAIL = Color.fromCssColorString('#ff2a1a');
 const HEAD_GLOW = Color.fromCssColorString('#fff4dc').withAlpha(0.3);
 const TAIL_GLOW = Color.fromCssColorString('#ff2a1a').withAlpha(0.4);
-const RANGE_M = 4500;                       // only roads in tiles this close to the camera
 
 /** Countries driving on the left (rough boxes; good enough for which lane the lights use). */
 function leftHand(lat, lon) {
@@ -53,32 +52,42 @@ export class Cars {
   refreshLanes() {
     const cam = this.viewer.camera;
     const camWC = cam.positionWC;
-    const N = 2 ** 14;
+    const camH = cam.positionCartographic.height;
+    // lanes come from the night-light tiles (z13 near, z12 further out: ~45 km across). Cars are spread
+    // with more near the camera (where they can be seen) and fewer far away; the range grows when
+    // zoomed out so traffic doesn't vanish.
+    const range = Math.min(40000, Math.max(6000, camH * 6));
+    const near = Math.max(1500, camH * 1.5);
     const list = [];
     let total = 0;
-    for (const t of this.buildings.tiles.values()) {
+    for (const t of this.buildings.lightTiles.values()) {
       if (!t.lanes || !t.lanes.length) continue;
-      if (!t.laneCentre) {
-        const lon = t.cx / N * 360 - 180, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * t.cy / N))) * 180 / Math.PI;
-        t.laneCentre = Cartesian3.fromDegrees(lon, lat, 0);
-      }
-      if (Cartesian3.distance(camWC, t.laneCentre) > RANGE_M + 1200) continue;
       for (const lane of t.lanes) {
-        const w = (ROAD[lane.cls]?.w || 0) * lane.total;
+        if (!lane.mid) lane.mid = lane.P[lane.P.length >> 1];
+        const dist = Cartesian3.distance(camWC, lane.mid);
+        if (dist > range) continue;
+        const w = (ROAD[lane.cls]?.w || 0) * lane.total / (1 + (dist / near) ** 2);
         if (w > 0) { list.push({ lane, w }); total += w; }
       }
     }
     this.lanes = list;
     this.wTotal = total;
+    this.cum = new Float64Array(list.length);
+    let acc = 0;
+    for (let i = 0; i < list.length; i++) { acc += list[i].w; this.cum[i] = acc; }
     this.liveLanes = new Set(list.map(l => l.lane));
     const c = cam.positionCartographic;
     this.left = leftHand(Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude));
   }
 
+  /** Weighted random lane: binary search in the cumulative weights (tens of thousands of lanes). */
   pickLane() {
-    let r = Math.random() * this.wTotal;
-    for (const l of this.lanes) { r -= l.w; if (r <= 0) return l.lane; }
-    return this.lanes.length ? this.lanes[this.lanes.length - 1].lane : null;
+    const n = this.lanes.length;
+    if (!n) return null;
+    const r = Math.random() * this.wTotal;
+    let lo = 0, hi = n - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (this.cum[m] < r) lo = m + 1; else hi = m; }
+    return this.lanes[lo].lane;
   }
 
   spawn(car) {
@@ -106,8 +115,8 @@ export class Cars {
 
     // pool size follows the performance mode
     while (this.cars.length < want) {
-      const p = this.pc.add({ pixelSize: 2.2, color: TAIL, scaleByDistance: new NearFarScalar(250, 1.5, 7000, 0.5),
-                              translucencyByDistance: new NearFarScalar(3500, 1, RANGE_M + 1500, 0) });
+      const p = this.pc.add({ pixelSize: 2.2, color: TAIL, scaleByDistance: new NearFarScalar(250, 1.5, 15000, 0.45),
+                              translucencyByDistance: new NearFarScalar(12000, 1, 42000, 0) });
       const car = { p };
       this.spawn(car);
       this.cars.push(car);
