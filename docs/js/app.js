@@ -1,10 +1,11 @@
-import { CONFIG } from './config.js?v=3ca16e3e71';
-import { createTerrain } from './terrain.js?v=3ca16e3e71';
-import { loadManifest } from './models.js?v=3ca16e3e71';
-import { Traffic } from './traffic.js?v=3ca16e3e71';
-import { Buildings, setPerf } from './buildings.js?v=3ca16e3e71';
-import { Effects } from './effects.js?v=3ca16e3e71';
-import { flyCinematic, cancelFlight } from './fly.js?v=3ca16e3e71';
+import { CONFIG } from './config.js?v=14c09d5229';
+import { createTerrain } from './terrain.js?v=14c09d5229';
+import { loadManifest } from './models.js?v=14c09d5229';
+import { Traffic } from './traffic.js?v=14c09d5229';
+import { Buildings, setPerf } from './buildings.js?v=14c09d5229';
+import { Effects } from './effects.js?v=14c09d5229';
+import { flyCinematic, cancelFlight } from './fly.js?v=14c09d5229';
+import { Cars } from './cars.js?v=14c09d5229';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -131,6 +132,7 @@ function updateLight() {
   const warm = clamp01(1 - Math.abs(el - 0.5) / 8) * (1 - night * 0.45);   // peaks around sunset/sunrise
   if (effects) effects.night = Math.max(night, lightMode === 'day' ? 0.15 : 0);
   if (buildings) buildings.setNight(night);
+  if (cars) cars.setNight(night);
   if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;
 
   if (lightMode === 'auto' && c.height > SPACE_M) {                 // whole-globe view: real terminator
@@ -733,7 +735,7 @@ function flyToAirport(a) {
   flyCinematic(viewer, { target: () => c, heading: CMath.toRadians(20), pitch: CMath.toRadians(-32), range: 6500 });
 }
 
-let buildings = null;
+let buildings = null, cars = null;
 
 // ---------------------------------------------------------------- boot
 // Remember where you were: camera view + selected aircraft, restored on reload.
@@ -775,6 +777,7 @@ function savedView() {
   applyLight();
   if (mode === 'open') {                     // Google photoreal tiles already contain buildings
     buildings = new Buildings(viewer);
+    cars = new Cars(viewer, buildings);
     $('t-bldg').onclick = () => {
       buildings.setEnabled(!buildings.enabled);
       $('t-bldg').classList.toggle('on', buildings.enabled);
@@ -816,4 +819,4 @@ function savedView() {
   }
 })();
 
-window.vatsim3d = { viewer, traffic, get buildings() { return buildings; } };   // handy in the console
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; } };   // handy in the console

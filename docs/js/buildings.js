@@ -1,7 +1,7 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=3ca16e3e71';
+import { loadTile as loadTerrainTile } from './terrain.js?v=14c09d5229';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -22,7 +22,7 @@ const L_WINDOW = lightStyle('#ffcf7a', 1.3, 0.15, 0.8);
 const L_WINDOW_COOL = lightStyle('#dfe9ff', 1.3, 0.15, 0.8);
 const L_RWY = lightStyle('#ffffff', 2.0, 0.25, 1.2);
 const L_RWY_CL = lightStyle('#f3f6ff', 1.2, 0.15, 0.6);
-const L_TWY = lightStyle('#3dff80', 1.4, 0.2, 0.8);
+const L_TWY = lightStyle('#1f8040', 1.4, 0.1, 0.8);          // taxiway centreline: half brightness
 const L_FLOOD = lightStyle('#fff0cf', 3.0, 0.3, 2.5);         // apron floodlight masts
 const LIGHT_SCALE = new Cesium.NearFarScalar(300, 1.35, 15000, 0.45);
 const LIGHT_FADE = new Cesium.NearFarScalar(30000, 1, 70000, 0);
@@ -45,9 +45,9 @@ const MAX_LIGHT_TILES = CACHE.lightTiles;
 
 // Performance modes (set from app.js). Changes apply to tiles built afterwards; app.js calls reset().
 export const PERF_MODES = {
-  low:    { buildR: 1, trees: 0,    treeDist: 0,    lightRings: [{ z: 13, r: 1 }], jobMs: 3 },
-  medium: { buildR: 2, trees: 1600, treeDist: 2500, lightRings: [{ z: 13, r: 2 }, { z: 12, r: 2, outer: true }], jobMs: 4 },
-  high:   { buildR: 2, trees: 4000, treeDist: 4500, lightRings: [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }], jobMs: 6 },
+  low:    { buildR: 1, trees: 0,    treeDist: 0,    cars: 0,    lightRings: [{ z: 13, r: 1 }], jobMs: 3 },
+  medium: { buildR: 2, trees: 1600, treeDist: 2500, cars: 1200, lightRings: [{ z: 13, r: 2 }, { z: 12, r: 2, outer: true }], jobMs: 4 },
+  high:   { buildR: 2, trees: 4000, treeDist: 4500, cars: 3500, lightRings: [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }], jobMs: 6 },
 };
 export const PERF = { ...PERF_MODES.high };
 export function setPerf(mode) { Object.assign(PERF, PERF_MODES[mode] || PERF_MODES.high); }
@@ -404,6 +404,8 @@ export class Buildings {
         const t = alive(); if (!t) return;
         const prim = this.build(x, y, d.extent, d.building, heights);
         if (prim) { t.prim = prim; this.collection.add(prim); }
+        t.lanes = buildLanes(x, y, d, heights);          // road geometry for the night car lights
+        t.cx = x + 0.5; t.cy = y + 0.5;
       });
       if (PERF.trees) this.jobs.push(() => {
         const t = alive(); if (!t) return;
@@ -653,6 +655,48 @@ export class Buildings {
 }
 
 // ------------------------------------------------------------ building look
+// ------------------------------------------------------------ road lanes (for car lights)
+const LANE_CLASSES = { motorway: 1, trunk: 1, primary: 1, secondary: 1, tertiary: 1, minor: 1 };
+
+/** Road polylines of a z14 tile in world coordinates, with per-segment lengths and "right" vectors. */
+function buildLanes(x, y, d, heights) {
+  const ext = d.extent;
+  const toLon = px => (x + px / ext) / N * 360 - 180;
+  const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
+  const ground = (px, py) => {
+    if (!heights) return 0;
+    const u = Math.min(255, Math.max(0, Math.floor(px / ext * 256)));
+    const v = Math.min(255, Math.max(0, Math.floor(py / ext * 256)));
+    return heights[v * 256 + u];
+  };
+  const lanes = [];
+  for (const f of d.transportation) {
+    const cls = f.props.class;
+    if (!LANE_CLASSES[cls] || !f.lines || f.props.brunnel === 'tunnel') continue;
+    for (const ln of f.lines) {
+      // keep the part inside the tile (tiles overlap by a buffer)
+      const pts = ln.filter(p => p[0] >= -64 && p[1] >= -64 && p[0] < ext + 64 && p[1] < ext + 64);
+      if (pts.length < 2) continue;
+      const P = pts.map(p => Cartesian3.fromDegrees(toLon(p[0]), toLat(p[1]), ground(p[0], p[1]) + 1.2));
+      const seg = [], right = [];
+      let total = 0;
+      for (let i = 1; i < P.length; i++) {
+        const dir = Cartesian3.subtract(P[i], P[i - 1], new Cartesian3());
+        const len = Cartesian3.magnitude(dir);
+        if (len < 0.5) { seg.push(0); right.push(new Cartesian3()); continue; }
+        Cartesian3.divideByScalar(dir, len, dir);
+        const up = Cartesian3.normalize(P[i], new Cartesian3());
+        right.push(Cartesian3.normalize(Cartesian3.cross(dir, up, new Cartesian3()), new Cartesian3()));
+        seg.push(len);
+        total += len;
+      }
+      if (total < 40) continue;
+      lanes.push({ cls, P, seg, right, total });
+    }
+  }
+  return lanes;
+}
+
 // ------------------------------------------------------------ airport ground markings
 const AP = {
   apron:    Cesium.Color.fromCssColorString('#9c9d9b'),
