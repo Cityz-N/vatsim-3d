@@ -106,7 +106,9 @@ export class Effects {
 
   /** Height above ground (m), from the loaded terrain; null if unknown. */
   agl(s, lat, lon, alt) {
-    const h = this.viewer.scene.globe.getHeight(Cartographic.fromDegrees(lon, lat, 0, this._c));
+    let h = this.viewer.scene.globe.show
+      ? this.viewer.scene.globe.getHeight(Cartographic.fromDegrees(lon, lat, 0, this._c)) : undefined;
+    if (h === undefined) h = this.traffic.floorAt(s, lat, lon) ?? undefined;   // path samples (Google 3D too)
     return h === undefined ? null : alt + (s.geoid || 0) - h;
   }
 

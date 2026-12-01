@@ -5,9 +5,9 @@
 //    selection and camera tracking keep working, plus one point in a shared PointPrimitiveCollection;
 //  - only the nearest aircraft (within modelRangeKm, at most MAX_MODELS, plus the selected one) get
 //    model + label graphics attached. The near set is re-evaluated every NEAR_MS.
-import { CONFIG } from './config.js?v=bb2e3cf743';
-import { resolveModel, typeCode } from './models.js?v=bb2e3cf743';
-import { geoidHeight } from './geoid.js?v=bb2e3cf743';
+import { CONFIG } from './config.js?v=138e9906fd';
+import { resolveModel, typeCode } from './models.js?v=138e9906fd';
+import { geoidHeight } from './geoid.js?v=138e9906fd';
 
 const R = 6371008.8;
 const KT = 0.514444;
@@ -188,6 +188,10 @@ export class Traffic {
       const ground = p.groundspeed < this.ground;
       if (ground !== s.onGround) { s.onGround = ground; this.setGround(s); }
     }
+    // low and descending: sample the ground along the next ~40 s of the path so the dead-reckoned
+    // descent can never take the aircraft under the runway, even before the terrain tiles there load
+    if (!s.onGround && s.alt < 3500 && s.vs < -0.5 && s.floorT0 !== s.t0) { s.floorT0 = s.t0; this.sampleFloor(s); }
+    else if (s.onGround || s.alt >= 3500) s.floor = null;
     s.pilot = p;
     s.geoid = geoidHeight(p.latitude, p.longitude);         // 0 unless the ground is ellipsoid-based
     // destination tracking: remember the first arrival seen; a later amendment to another
@@ -218,6 +222,36 @@ export class Traffic {
     }
   }
 
+  /** Ground heights (same frame as drawn heights) at points along the predicted path: s.floor = [[lat, lon, h]]. */
+  async sampleFloor(s) {
+    const pts = [];
+    for (let sec = 0; sec <= 60; sec += 5) {
+      const [lat, lon] = move(s.lat, s.lon, s.hdg, s.gs * KT * sec);
+      pts.push(Cesium.Cartographic.fromDegrees(lon, lat));
+    }
+    try {
+      const scene = this.viewer.scene;
+      const got = scene.globe.show
+        ? await Cesium.sampleTerrain(this.viewer.terrainProvider, 12, pts)
+        : await scene.sampleHeightMostDetailed(pts);            // Google 3D tiles
+      s.floor = got.filter(c => Number.isFinite(c.height))
+        .map(c => [CMath.toDegrees(c.latitude), CMath.toDegrees(c.longitude), c.height]);
+    } catch { /* keep the previous samples */ }
+  }
+
+  /** Ground height from the nearest path sample to (lat, lon), or null. */
+  floorAt(s, lat, lon) {
+    const f = s.floor;
+    if (!f || !f.length) return null;
+    let best = null, bd = Infinity;
+    const k = Math.cos(lat * Math.PI / 180);
+    for (const [a, b, h] of f) {
+      const d = (a - lat) ** 2 + ((b - lon) * k) ** 2;
+      if (d < bd) { bd = d; best = h; }
+    }
+    return bd < 1e-4 ? best : null;                               // within ~1 km
+  }
+
   setGround(s) {
     s.point.color = s.onGround ? GND : AIR;
     if (s.entity.model) {
@@ -231,17 +265,19 @@ export class Traffic {
     const self = this;
     const scratch = new Cartesian3();
     const hpr = new HeadingPitchRoll();
-    // terrain height under the aircraft, refreshed twice a second (only aircraft with a model ask)
+    // terrain height under the aircraft from the loaded tiles, refreshed 4x a second (only aircraft
+    // with a model ask), combined with the path samples (which work before/without loaded tiles)
     let gh = null, ghAt = 0;
     const ground = (lat, lon) => {
       const t = performance.now();
-      if (t - ghAt > 500) {
+      if (t - ghAt > 250) {
         ghAt = t;
         const h = self.viewer.scene.globe.show
           ? self.viewer.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lon, lat)) : undefined;
         gh = h === undefined ? null : h;
       }
-      return gh;
+      const f = self.floorAt(s, lat, lon);
+      return gh === null ? f : f === null ? gh : Math.max(gh, f);
     };
     s.groundAt = ground;
     const position = new CallbackProperty((time, result) => {
@@ -251,7 +287,7 @@ export class Traffic {
       // tens of metres into the runway until the next update says "on ground". Never below the terrain.
       s.clamped = false;
       if (!s.onGround) {
-        const g = s.near ? ground(lat, lon) : null;
+        const g = s.near ? ground(lat, lon) : self.floorAt(s, lat, lon);
         if (g !== null && a < g + 0.5) { a = g + 0.5; s.clamped = true; }
       }
       // on the ground the model is clamped to terrain; the reported altitude (field elevation) keeps

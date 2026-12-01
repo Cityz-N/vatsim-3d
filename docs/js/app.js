@@ -1,13 +1,13 @@
-import { CONFIG } from './config.js?v=bb2e3cf743';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=bb2e3cf743';
-import { enableGeoid } from './geoid.js?v=bb2e3cf743';
-import { loadManifest } from './models.js?v=bb2e3cf743';
-import { Traffic } from './traffic.js?v=bb2e3cf743';
-import { Buildings, setPerf } from './buildings.js?v=bb2e3cf743';
-import { Effects } from './effects.js?v=bb2e3cf743';
-import { flyCinematic, cancelFlight } from './fly.js?v=bb2e3cf743';
-import { Cars } from './cars.js?v=bb2e3cf743';
-import { warmWorld } from './prefetch.js?v=bb2e3cf743';
+import { CONFIG } from './config.js?v=138e9906fd';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=138e9906fd';
+import { enableGeoid } from './geoid.js?v=138e9906fd';
+import { loadManifest } from './models.js?v=138e9906fd';
+import { Traffic } from './traffic.js?v=138e9906fd';
+import { Buildings, setPerf } from './buildings.js?v=138e9906fd';
+import { Effects } from './effects.js?v=138e9906fd';
+import { flyCinematic, cancelFlight } from './fly.js?v=138e9906fd';
+import { Cars } from './cars.js?v=138e9906fd';
+import { warmWorld } from './prefetch.js?v=138e9906fd';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -104,6 +104,38 @@ const C_DUSK = Cesium.Color.fromCssColorString('#ff9b5e');      // evening: oran
 const C_DAWN = Cesium.Color.fromCssColorString('#ffb3c4');      // morning: pink
 const clamp01 = v => Math.max(0, Math.min(1, v));
 
+// Google's photorealistic tiles are unlit and replace the globe, so neither the light nor the imagery
+// tints reach them. This shader applies the same grading to them; from space (Auto) it shades by the
+// real sun instead, giving a day/night terminator.
+let googleTiles = null;
+const U = Cesium.UniformType;
+const GOOGLE_GRADE = new Cesium.CustomShader({
+  lightingModel: Cesium.LightingModel.UNLIT,
+  uniforms: {
+    u_night: { type: U.FLOAT, value: 0 },
+    u_warm: { type: U.FLOAT, value: 0 },
+    u_tint: { type: U.VEC3, value: new Cesium.Cartesian3(1, 0.61, 0.37) },
+    u_space: { type: U.FLOAT, value: 0 },
+  },
+  fragmentShaderText: `
+    void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+      vec3 c = material.diffuse;
+      float n = u_night;
+      float w = u_warm;
+      if (u_space > 0.5) {
+        float d = dot(normalize(fsInput.attributes.positionWC), normalize(czm_sunPositionWC));
+        n = smoothstep(0.05, -0.12, d);
+        w = 0.0;
+      }
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(l), c, 1.0 - 0.45 * n + 0.1 * w);                 // saturation
+      c *= 1.0 - 0.88 * n - 0.08 * w;                                 // brightness
+      c = mix(c, c * u_tint * 1.25, 0.35 * w);                        // golden hour / dawn tint
+      c = mix(c, c * vec3(0.62, 0.74, 1.0) + vec3(0.0, 0.004, 0.018), 0.6 * n);   // night blue
+      material.diffuse = c;
+    }`,
+});
+
 /** Where Auto measures the sun: the selected aircraft, or the camera. */
 function lightPlace() {
   try {
@@ -136,6 +168,15 @@ function updateLight() {
   if (buildings) buildings.setNight(night);
   if (cars) cars.setNight(night);
   if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;
+  if (googleTiles) {
+    const u = (k, v) => GOOGLE_GRADE.setUniform(k, v);
+    const space = lightMode === 'auto' && c.height > SPACE_M;
+    u('u_space', space ? 1 : 0);
+    u('u_night', night);
+    u('u_warm', warm);
+    const t = dawn ? C_DAWN : C_DUSK;
+    u('u_tint', new Cesium.Cartesian3(t.red, t.green, t.blue));
+  }
 
   if (lightMode === 'auto' && c.height > SPACE_M) {                 // whole-globe view: real terminator
     g.enableLighting = true;
@@ -250,12 +291,17 @@ async function setupGround() {
   const token = params.get('ion') || load('ionToken', '') || CONFIG.cesiumIonToken;
   const ionMode = load('ionMode', 'google');                 // 'google' or 'terrain'
   let worldTerrain = null;
-  if (token && ionMode === 'google') {
+  if (token && ionMode === 'off') {
+    ionStatus('', load('ionToken', '') ? 'Paused: your token is saved but not used. Pick a mode above to switch back.' : '');
+  } else if (token && ionMode === 'google') {
     try {
       Cesium.Ion.defaultAccessToken = token;
       const tiles = await Cesium.createGooglePhotorealistic3DTileset();
       await enableGeoid();                                   // Google tiles are ellipsoid-based
+      tiles.customShader = GOOGLE_GRADE;                     // they are unlit: grade them for dusk/night
+      googleTiles = tiles;
       scene.primitives.add(tiles);
+      updateLight();
       scene.globe.show = false;
       ionStatus('ok', 'Active: Google photorealistic 3D, using your token.');
       return 'google';
@@ -872,4 +918,4 @@ function savedView() {
   }
 })();
 
-window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; } };   // handy in the console
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, googleGrade: GOOGLE_GRADE };   // handy in the console
