@@ -1,10 +1,10 @@
-import { CONFIG } from './config.js?v=9aec9f7610';
-import { createTerrain } from './terrain.js?v=9aec9f7610';
-import { loadManifest } from './models.js?v=9aec9f7610';
-import { Traffic } from './traffic.js?v=9aec9f7610';
-import { Buildings } from './buildings.js?v=9aec9f7610';
-import { Effects } from './effects.js?v=9aec9f7610';
-import { flyCinematic, cancelFlight } from './fly.js?v=9aec9f7610';
+import { CONFIG } from './config.js?v=3ca16e3e71';
+import { createTerrain } from './terrain.js?v=3ca16e3e71';
+import { loadManifest } from './models.js?v=3ca16e3e71';
+import { Traffic } from './traffic.js?v=3ca16e3e71';
+import { Buildings, setPerf } from './buildings.js?v=3ca16e3e71';
+import { Effects } from './effects.js?v=3ca16e3e71';
+import { flyCinematic, cancelFlight } from './fly.js?v=3ca16e3e71';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -408,6 +408,41 @@ $('t-labels').onclick = () => {
   traffic.setLabels(on);
   $('t-labels').classList.toggle('on', on);
 };
+// ---------------------------------------------------------------- performance modes
+const PERF_VIEW = {
+  low:    { res: 1.0,  sse: 2.2,  cache: 400,  models: 80,  fogSse: 2.0 },
+  medium: { res: 1.25, sse: 1.7,  cache: 1000, models: 150, fogSse: 1.6 },
+  high:   { res: 1.5,  sse: 1.33, cache: (navigator.deviceMemory || 4) >= 8 ? 3000 : 1500, models: 250, fogSse: 1.2 },
+};
+function autoPerf() {
+  const mobile = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
+  if (mobile || (navigator.deviceMemory || 4) <= 2) return 'low';
+  if ((navigator.deviceMemory || 4) >= 8 && (navigator.hardwareConcurrency || 4) >= 8) return 'high';
+  return 'medium';
+}
+let perfMode = null;
+function applyPerf(mode, rebuild = true) {
+  const p = PERF_VIEW[mode] || PERF_VIEW.medium;
+  perfMode = mode;
+  viewer.resolutionScale = Math.min(1, p.res / (window.devicePixelRatio || 1));
+  scene.globe.maximumScreenSpaceError = p.sse;
+  scene.globe.tileCacheSize = p.cache;
+  scene.fog.screenSpaceErrorFactor = p.fogSse;
+  traffic.maxModels = p.models;
+  traffic.updateNear();
+  setPerf(mode);
+  if (rebuild && buildings) buildings.reset();
+  document.querySelectorAll('#perf-menu [data-perf]').forEach(b => b.classList.toggle('on', b.dataset.perf === mode));
+  $('t-perf').title = `Performance: ${mode}`;
+}
+$('t-perf').onclick = e => { e.stopPropagation(); $('perf-menu').hidden = !$('perf-menu').hidden; $('light-menu').hidden = true; };
+document.querySelectorAll('#perf-menu [data-perf]').forEach(b => {
+  b.onclick = e => { e.stopPropagation(); store('perf', b.dataset.perf); applyPerf(b.dataset.perf); $('perf-menu').hidden = true; };
+});
+document.addEventListener('click', e => {
+  if (!$('perf-menu').hidden && !$('perf-menu').contains(e.target)) $('perf-menu').hidden = true;
+});
+
 // lighting menu (sun button)
 $('t-sun').onclick = e => {
   e.stopPropagation();
@@ -733,6 +768,10 @@ function savedView() {
   });
   const mode = await setupGround();
   document.body.dataset.ground = mode;
+  {
+    const stored = load('perf', null);
+    applyPerf(['low', 'medium', 'high'].includes(stored) ? stored : autoPerf(), false);
+  }
   applyLight();
   if (mode === 'open') {                     // Google photoreal tiles already contain buildings
     buildings = new Buildings(viewer);

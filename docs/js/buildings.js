@@ -1,7 +1,7 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=9aec9f7610';
+import { loadTile as loadTerrainTile } from './terrain.js?v=3ca16e3e71';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -42,6 +42,15 @@ export const CACHE = DEVICE_GB >= 8 ? { tiles: 400, lights: 600000, lightTiles: 
                    : DEVICE_GB >= 4 ? { tiles: 200, lights: 300000, lightTiles: 160 }
                    : { tiles: 80, lights: 110000, lightTiles: 70 };
 const MAX_LIGHT_TILES = CACHE.lightTiles;
+
+// Performance modes (set from app.js). Changes apply to tiles built afterwards; app.js calls reset().
+export const PERF_MODES = {
+  low:    { buildR: 1, trees: 0,    treeDist: 0,    lightRings: [{ z: 13, r: 1 }], jobMs: 3 },
+  medium: { buildR: 2, trees: 1600, treeDist: 2500, lightRings: [{ z: 13, r: 2 }, { z: 12, r: 2, outer: true }], jobMs: 4 },
+  high:   { buildR: 2, trees: 4000, treeDist: 4500, lightRings: [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }], jobMs: 6 },
+};
+export const PERF = { ...PERF_MODES.high };
+export function setPerf(mode) { Object.assign(PERF, PERF_MODES[mode] || PERF_MODES.high); }
 
 const { Cartesian3, Color, PolygonHierarchy, PolygonGeometry, GeometryInstance,
         ColorGeometryInstanceAttribute, PerInstanceColorAppearance, Primitive } = Cesium;
@@ -189,6 +198,8 @@ export class Buildings {
     this.inflight = 0;
     this.url = null;
     this.collection = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
+    this.jobs = [];
+    viewer.scene.preRender.addEventListener(() => this.runJobs());
     this.airportCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.treesCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.lightsCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
@@ -214,6 +225,22 @@ export class Buildings {
     const hit = ray && v.scene.globe.pick(ray, v.scene);
     const carto = hit ? Cesium.Cartographic.fromCartesian(hit) : c.positionCartographic;
     return { lon: Cesium.Math.toDegrees(carto.longitude), lat: Cesium.Math.toDegrees(carto.latitude) };
+  }
+
+  /** Run queued tile-building jobs for at most PERF.jobMs per frame (always at least one). */
+  runJobs() {
+    if (!this.jobs.length) return;
+    const t0 = performance.now();
+    do {
+      try { this.jobs.shift()(); } catch (e) { console.warn('tile job', e); }
+    } while (this.jobs.length && performance.now() - t0 < PERF.jobMs);
+  }
+
+  /** Switch performance mode: drop everything built so it reloads with the new settings. */
+  reset() {
+    this.jobs.length = 0;
+    this.collection.removeAll(); this.treesCol.removeAll(); this.airportCol.removeAll(); this.lightsCol.removeAll();
+    this.tiles.clear(); this.lightTiles.clear();
   }
 
   /** 0 day … 1 night: street / window / airport lights show from dusk on. */
@@ -254,6 +281,16 @@ export class Buildings {
     this.collection.show = this.enabled && this.inRange;
     this.treesCol.show = this.enabled && this.inRange;
     this.airportCol.show = this.inRange;
+    // trees only near the camera (they are the heaviest geometry): per tile, by distance to its centre
+    const camWC = this.viewer.camera.positionWC;
+    for (const t of this.tiles.values()) {
+      if (!t.trees) continue;
+      if (!t.centreWC) {
+        const lon = t.cx / N * 360 - 180, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * t.cy / N))) * 180 / Math.PI;
+        t.centreWC = Cartesian3.fromDegrees(lon, lat, 0);
+      }
+      t.trees.show = Cartesian3.distance(camWC, t.centreWC) < PERF.treeDist + 1200;
+    }
     for (const t of this.tiles.values()) if (t.apPending) this.dimAirport(t);
     this.lightsCol.show = lightsWanted && this.inRange;
     if (agl >= SHOW_BELOW_M) return;
@@ -265,7 +302,7 @@ export class Buildings {
     const r = lat * Math.PI / 180;
     const fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * N;
     const cx = Math.floor(fx), cy = Math.floor(fy);
-    const R = agl < 4000 ? 2 : 1;
+    const R = agl < 4000 ? PERF.buildR : 1;
     const want = [];
     for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
       want.push([(cx + dx + N) % N, cy + dy, dx * dx + dy * dy]);
@@ -296,7 +333,7 @@ export class Buildings {
   /** Night lights over a wide area: z13 tiles (all streets) near, z12 tiles (main roads) further out. */
   updateLights(lon, lat) {
     const now = performance.now();
-    for (const ring of LIGHT_RINGS) {
+    for (const ring of PERF.lightRings) {
       const n = 2 ** ring.z;
       const fx = (lon + 180) / 360 * n;
       const r = lat * Math.PI / 180;
@@ -338,10 +375,12 @@ export class Buildings {
       const [res, heights] = await Promise.all([fetch(url), loadTerrainTile(ring.z, x, y)]);
       if (!res.ok) { if (res.status >= 500) this.lightTiles.delete(key); return; }
       const d = decodeTile(await gunzipIfNeeded(new Uint8Array(await res.arrayBuffer())));
-      const pc = this.buildLights(x, y, ring, d, heights);
-      const t = this.lightTiles.get(key);
-      if (!t) { pc?.destroy(); return; }
-      if (pc) { t.pc = pc; this.lightsCol.add(pc); }
+      this.jobs.push(() => {
+        const t = this.lightTiles.get(key);
+        if (!t) return;
+        const pc = this.buildLights(x, y, ring, d, heights);
+        if (pc) { t.pc = pc; this.lightsCol.add(pc); }
+      });
     } catch (e) {
       this.lightTiles.delete(key);
       console.warn('lights tile', key, e);
@@ -358,18 +397,24 @@ export class Buildings {
       if (!res.ok) { if (res.status >= 500) this.tiles.delete(key); return; }   // 404 = no data
       const buf = await gunzipIfNeeded(new Uint8Array(await res.arrayBuffer()));
       const d = decodeTile(buf);
-      const prim = this.build(x, y, d.extent, d.building, heights);
-      const trees = buildTrees(x, y, d, heights);
-      const airport = d.aeroway.length ? buildAirport(x, y, d) : null;
-      const t = this.tiles.get(key);
-      if (!t) { prim?.destroy(); trees?.destroy(); airport?.forEach(a => a.prim.destroy()); return; }
-      if (prim) { t.prim = prim; this.collection.add(prim); }
-      if (trees) { t.trees = trees; this.treesCol.add(trees); }
-      if (airport) {
-        t.airport = airport;
-        for (const a of airport) this.airportCol.add(a.prim);
-        t.apPending = true;
-      }
+      // build in small jobs spread over frames (see runJobs) instead of all at once: no stutter when
+      // several tiles arrive together. Each job checks the tile is still wanted.
+      const alive = () => this.tiles.get(key);
+      this.jobs.push(() => {
+        const t = alive(); if (!t) return;
+        const prim = this.build(x, y, d.extent, d.building, heights);
+        if (prim) { t.prim = prim; this.collection.add(prim); }
+      });
+      if (PERF.trees) this.jobs.push(() => {
+        const t = alive(); if (!t) return;
+        const trees = buildTrees(x, y, d, heights);
+        if (trees) { t.trees = trees; t.cx = x + 0.5; t.cy = y + 0.5; this.treesCol.add(trees); }
+      });
+      if (d.aeroway.length) this.jobs.push(() => {
+        const t = alive(); if (!t) return;
+        const airport = buildAirport(x, y, d);
+        if (airport) { t.airport = airport; for (const a of airport) this.airportCol.add(a.prim); t.apPending = true; }
+      });
     } catch (e) {
       this.tiles.delete(key);              // network hiccup: the next update() tries again
       console.warn('buildings tile', x, y, e);
@@ -543,8 +588,10 @@ export class Buildings {
             Cartesian3.subtract(Cartesian3.midpoint(A0, B0, scratch), centre, scratch);
             const out = Cartesian3.dot(nrm, scratch) > 0;
             if (out === (ri > 0)) Cartesian3.negate(nrm, nrm);
-            const i0 = vert(A0, nrm, s, minH, wall), i1 = vert(B0, nrm, s + len, minH, wall);
-            const i2 = vert(B1, nrm, s + len, eave, wall), i3 = vert(A1, nrm, s, eave, wall);
+            // towers (40 m+) are flagged for the shader by offsetting the facade coordinate by 100000
+            const so = s + (h >= 40 ? 100000 : 0);
+            const i0 = vert(A0, nrm, so, minH, wall), i1 = vert(B0, nrm, so + len, minH, wall);
+            const i2 = vert(B1, nrm, so + len, eave, wall), i3 = vert(A1, nrm, so, eave, wall);
             idx.push(i0, i1, i2, i0, i2, i3);
             s += len;
           }
@@ -744,9 +791,9 @@ function seasonLook(lat, date = new Date()) {
 /** Low-poly trees scattered in OSM woods, forests and parks of one z14 tile, as a single mesh. */
 function buildTrees(x, y, d, heights) {
   const ext = d.extent;
-  const toLon = px => (x + px / ext) / N * 360 - 180;
   const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
   const latC = toLat(ext / 2);
+  const lonC = (x + 0.5) / N * 360 - 180;
   const mpp = 40075016.7 * Math.cos(latC * Math.PI / 180) / N / ext;
   const ground = (px, py) => {
     if (!heights) return 0;
@@ -760,73 +807,90 @@ function buildTrees(x, y, d, heights) {
   for (const f of d.park) if (f.polygons) for (const p of f.polygons) areas.push({ p, spacing: 22, keep: 0.45 });
   if (!areas.length) return null;
 
+  // Everything is built in ONE local east-north-up frame at the tile centre (flat over 2.4 km: the earth
+  // curves ~0.1 m there) and placed with the primitive's modelMatrix: plain arithmetic per vertex instead
+  // of a frame + matrix multiply per tree (this was a ~300 ms stall per tile).
+  const g0 = ground(ext / 2, ext / 2);
+  const modelMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(Cartesian3.fromDegrees(lonC, latC, g0));
   const season = seasonLook(latC);
   const conifShare = Math.abs(latC) > 56 ? 0.8 : Math.abs(latC) > 42 ? 0.4 : Math.abs(latC) > 23 ? 0.25 : 0.03;
-  const pos = [], nor = [], st = [], col = [], idx = [];
+  const pos = [], nor = [], col = [], idx = [];
   let nv = 0, count = 0;
-  const vert = (p, n, c) => { pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); st.push(-1, -1); col.push(c[0], c[1], c[2], 128); return nv++; };
-  const tri = (a, b, c, colour, outFrom) => {
-    let n = Cartesian3.normalize(Cartesian3.cross(Cartesian3.subtract(b, a, new Cartesian3()), Cartesian3.subtract(c, a, new Cartesian3()), new Cartesian3()), new Cartesian3());
-    if (Cartesian3.dot(n, Cartesian3.subtract(a, outFrom, new Cartesian3())) < 0) Cartesian3.negate(n, n);
-    idx.push(vert(a, n, colour), vert(b, n, colour), vert(c, n, colour));
-  };
   const SIDES = 6;
-  // tree at tile point (px, py): local east/north/up frame from the ground position
-  const tree = (px, py, rnd, conifer) => {
-    const gz = ground(px, py);
-    const basePos = Cartesian3.fromDegrees(toLon(px), toLat(py), gz - 0.5);
-    const enu = Cesium.Transforms.eastNorthUpToFixedFrame(basePos);
-    const L = (ex, ny, uz) => Cesium.Matrix4.multiplyByPoint(enu, new Cartesian3(ex, ny, uz), new Cartesian3());
+  const cosT = [], sinT = [];
+  for (let k = 0; k <= SIDES; k++) { cosT.push(Math.cos(k / SIDES * Math.PI * 2)); sinT.push(Math.sin(k / SIDES * Math.PI * 2)); }
+  // vertex with a normal pointing from (cx, cy, cz) to it
+  const vs = (vx, vy, vz, cx, cy, cz, c) => {
+    let nx = vx - cx, ny = vy - cy, nz = vz - cz;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    pos.push(vx, vy, vz); nor.push(nx / l, ny / l, nz / l); col.push(c[0], c[1], c[2], 128);
+    return nv++;
+  };
+  const tree = (ex, ny, gz, rnd, conifer) => {
     const h = conifer ? 11 + rnd * 11 : 8 + rnd * 9;
     const crownR = conifer ? h * 0.24 : h * 0.36;
     const trunkTop = conifer ? h * 0.14 : h * 0.28;
-    const centre = L(0, 0, h * 0.55);
-    // trunk: 3-sided prism
+    const z0 = gz - 0.5;
+    const rot = rnd * Math.PI, cr = Math.cos(rot), sr = Math.sin(rot);
+    const vary = 0.86 + ((rnd * 13.7) % 1) * 0.28;
+    // trunk (3 sides, normals outwards)
     const tr = 0.25 + h * 0.012, trunkC = [92, 72, 52];
     for (let k = 0; k < 3; k++) {
-      const a0 = (k / 3) * Math.PI * 2, a1 = ((k + 1) / 3) * Math.PI * 2;
-      const b0 = L(Math.cos(a0) * tr, Math.sin(a0) * tr, 0), b1 = L(Math.cos(a1) * tr, Math.sin(a1) * tr, 0);
-      const t0 = L(Math.cos(a0) * tr, Math.sin(a0) * tr, trunkTop + 0.5), t1 = L(Math.cos(a1) * tr, Math.sin(a1) * tr, trunkTop + 0.5);
-      tri(b0, b1, t1, trunkC, basePos); tri(b0, t1, t0, trunkC, basePos);
+      const a0 = k / 3 * Math.PI * 2, a1 = (k + 1) / 3 * Math.PI * 2;
+      const x0 = ex + Math.cos(a0) * tr, y0 = ny + Math.sin(a0) * tr, x1 = ex + Math.cos(a1) * tr, y1 = ny + Math.sin(a1) * tr;
+      const zt = z0 + trunkTop + 0.5;
+      const i = vs(x0, y0, z0, ex, ny, x0 === x0 ? z0 : 0, trunkC), j = vs(x1, y1, z0, ex, ny, z0, trunkC);
+      const m = vs(x1, y1, zt, ex, ny, zt, trunkC), n = vs(x0, y0, zt, ex, ny, zt, trunkC);
+      idx.push(i, j, m, i, m, n);
     }
     let crown;
-    const vary = 0.86 + ((rnd * 13.7) % 1) * 0.28;              // per-tree brightness variation
     if (conifer) {
       const g = [34 + rnd * 14, 64 + rnd * 18, 40 + rnd * 10];
       crown = (season.snow ? g.map(v => v + (235 - v) * season.snow) : g).map(v => Math.min(255, v * vary));
     } else if (season.leaf && !(season.bareShare && ((rnd * 5.3) % 1) < season.bareShare)) {
       crown = season.leaf[Math.floor(rnd * 97) % season.leaf.length].map(v => Math.min(255, v * vary));
-    } else {
-      crown = null;                                             // bare in winter: trunk + a few twigs
-    }
-    const rot = rnd * Math.PI;
-    // smooth-shaded crown pieces: each vertex normal points away from `c` (rounder look than flat facets)
-    const smoothTri = (a, b, c3, colour, from) => {
-      const nrmOf = p => Cartesian3.normalize(Cartesian3.subtract(p, from, new Cartesian3()), new Cartesian3());
-      idx.push(vert(a, nrmOf(a), colour), vert(b, nrmOf(b), colour), vert(c3, nrmOf(c3), colour));
+    } else crown = null;
+    const ring = (z, r) => {                                   // returns first vertex index of a ring
+      const first = nv;
+      for (let k = 0; k < SIDES; k++) {
+        const c = cosT[k] * cr - sinT[k] * sr, s = sinT[k] * cr + cosT[k] * sr;
+        pos.push(ex + c * r, ny + s * r, z); nv++;
+      }
+      return first;
     };
-    const ringAt = (z, r) => { const out = []; for (let k = 0; k < SIDES; k++) { const a = rot + k / SIDES * Math.PI * 2; out.push(L(Math.cos(a) * r, Math.sin(a) * r, z)); } return out; };
-    const band = (lo, hi, colour, from) => { for (let k = 0; k < SIDES; k++) { const k1 = (k + 1) % SIDES; smoothTri(lo[k], lo[k1], hi[k1], colour, from); smoothTri(lo[k], hi[k1], hi[k], colour, from); } };
-    const fan = (ring, apex, colour, from) => { for (let k = 0; k < SIDES; k++) smoothTri(ring[k], ring[(k + 1) % SIDES], apex, colour, from); };
+    // after creating ring vertices, give them normals/colours (from a centre)
+    const finishRing = (first, cz, colour) => {
+      for (let k = 0; k < SIDES; k++) {
+        const p = (first + k) * 3;
+        let nx = pos[p] - ex, nyy = pos[p + 1] - ny, nz = pos[p + 2] - cz;
+        const l = Math.hypot(nx, nyy, nz) || 1;
+        nor.push(nx / l, nyy / l, nz / l); col.push(colour[0], colour[1], colour[2], 128);
+      }
+    };
+    const apex = (z, cz, colour) => vs(ex, ny, z, ex, ny, cz, colour);
+    const fan = (first, ap) => { for (let k = 0; k < SIDES; k++) idx.push(first + k, first + (k + 1) % SIDES, ap); };
+    const band = (lo, hi) => { for (let k = 0; k < SIDES; k++) { const k1 = (k + 1) % SIDES; idx.push(lo + k, lo + k1, hi + k1, lo + k, hi + k1, hi + k); } };
     if (conifer) {
-      // two stacked cones: a fuller lower tier and a narrow top
-      const c1 = L(0, 0, trunkTop - h * 0.3), c2 = L(0, 0, h * 0.35);
-      fan(ringAt(trunkTop, crownR), L(0, 0, h * 0.78), crown, c1);
-      fan(ringAt(h * 0.48, crownR * 0.68), L(0, 0, h), crown.map(v => Math.min(255, v * 1.08)), c2);
+      const c1 = z0 + trunkTop - h * 0.3, c2 = z0 + h * 0.35;
+      const r1 = ring(z0 + trunkTop, crownR); finishRing(r1, c1, crown);
+      fan(r1, apex(z0 + h * 0.78, c1, crown));
+      const top = crown.map(v => Math.min(255, v * 1.08));
+      const r2 = ring(z0 + h * 0.48, crownR * 0.68); finishRing(r2, c2, top);
+      fan(r2, apex(z0 + h, c2, top));
     } else if (crown) {
-      // rounded crown: three rings between a low and a high point
-      const span = h - trunkTop;
-      const r1 = ringAt(trunkTop + span * 0.15, crownR * 0.72), r2 = ringAt(trunkTop + span * 0.48, crownR), r3 = ringAt(trunkTop + span * 0.82, crownR * 0.62);
-      const shade = crown.map(v => v * 0.8);
-      fan(r1, L(0, 0, trunkTop), shade, centre);
-      band(r1, r2, crown.map(v => v * 0.92), centre);
-      band(r2, r3, crown, centre);
-      fan(r3, L(0, 0, h), crown.map(v => Math.min(255, v * 1.06)), centre);
+      const cz = z0 + h * 0.55, span = h - trunkTop;
+      const shade = crown.map(v => v * 0.8), midC = crown.map(v => v * 0.92), topC = crown.map(v => Math.min(255, v * 1.06));
+      const b = apex(z0 + trunkTop, cz, shade);
+      const r1 = ring(z0 + trunkTop + span * 0.15, crownR * 0.72); finishRing(r1, cz, shade);
+      const r2 = ring(z0 + trunkTop + span * 0.48, crownR); finishRing(r2, cz, midC);
+      const r3 = ring(z0 + trunkTop + span * 0.82, crownR * 0.62); finishRing(r3, cz, crown);
+      const t = apex(z0 + h, cz, topC);
+      fan(r1, b); band(r1, r2); band(r2, r3); fan(r3, t);
     } else {
-      // winter broadleaf: thin grey-brown bare crown
-      const top = L(0, 0, h * 0.95), ring = [], twig = [118, 104, 90];
-      for (let k = 0; k < 4; k++) { const a = rot + k / 4 * Math.PI * 2; ring.push(L(Math.cos(a) * crownR * 0.7, Math.sin(a) * crownR * 0.7, h * 0.55)); }
-      for (let k = 0; k < 4; k++) tri(ring[k], ring[(k + 1) % 4], top, twig, centre);
+      // winter broadleaf: thin bare crown
+      const twig = [118, 104, 90], cz = z0 + h * 0.6;
+      const r = ring(z0 + h * 0.55, crownR * 0.7); finishRing(r, cz, twig);
+      fan(r, apex(z0 + h * 0.95, cz, twig));
     }
     count++;
   };
@@ -836,16 +900,33 @@ function buildTrees(x, y, d, heights) {
     for (const [px, py] of p[0]) { minX = Math.min(minX, px); minY = Math.min(minY, py); maxX = Math.max(maxX, px); maxY = Math.max(maxY, py); }
     minX = Math.max(0, minX); minY = Math.max(0, minY); maxX = Math.min(ext, maxX); maxY = Math.min(ext, maxY);
     const step = spacing / mpp;
-    for (let gy = minY; gy < maxY; gy += step) {
-      for (let gx = minX; gx < maxX; gx += step) {
-        if (count >= TREES_PER_TILE) break;
+    // scanline fill: per grid row, find where the row crosses the outline (all rings) once, then plant
+    // along the inside spans. (Testing every candidate point against big forest outlines with thousands
+    // of vertices was the slow part: up to ~0.3 s per tile.)
+    for (let gy = minY + step / 2; gy < maxY && count < PERF.trees; gy += step) {
+      const xs = [];
+      for (const r of p) {
+        for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+          const yi = r[i][1], yj = r[j][1];
+          if ((yi > gy) !== (yj > gy)) xs.push(r[i][0] + (gy - yi) / (yj - yi) * (r[j][0] - r[i][0]));
+        }
+      }
+      if (xs.length < 2) continue;
+      xs.sort((a, b) => a - b);
+      for (let s = 0; s + 1 < xs.length; s += 2) {
+       const xa = Math.max(minX, xs[s]), xb = Math.min(maxX, xs[s + 1]);
+       for (let gx = Math.ceil(xa / step) * step; gx < xb; gx += step) {
+        if (count >= PERF.trees) break;
         const r1 = Math.abs(Math.sin(gx * 12.9898 + gy * 78.233) * 43758.5453) % 1;
         const r2 = Math.abs(Math.sin(gx * 39.3468 + gy * 11.135) * 24634.6345) % 1;
         if (r1 > keep) continue;
-        const px = gx + (r1 - 0.5) * step * 0.8, py = gy + (r2 - 0.5) * step * 0.8;
-        if (px < 0 || py < 0 || px >= ext || py >= ext || !insidePoly(px, py, p)) continue;
-        const conifer = ((r1 * 7.77 + r2) % 1) < conifShare + (ground(px, py) > 1400 ? 0.4 : 0);
-        tree(px, py, r2, conifer);
+        const px = gx + (r1 - 0.5) * step * 0.6, py = gy + (r2 - 0.5) * step * 0.6;
+        if (px < 0 || py < 0 || px >= ext || py >= ext) continue;
+        const gz = ground(px, py);
+        const conifer = ((r1 * 7.77 + r2) % 1) < conifShare + (gz > 1400 ? 0.4 : 0);
+        // tile units → local metres (east, north) from the tile centre; height relative to the centre ground
+        tree((px - ext / 2) * mpp, -(py - ext / 2) * mpp, gz - g0, r2, conifer);
+       }
       }
     }
   }
@@ -855,7 +936,7 @@ function buildTrees(x, y, d, heights) {
     attributes: {
       position: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: positions }),
       normal: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: new Float32Array(nor) }),
-      st: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 2, values: new Float32Array(st) }),
+      st: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 2, values: new Float32Array(nv * 2).fill(-1) }),
       color: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.UNSIGNED_BYTE, componentsPerAttribute: 4, normalize: true, values: new Uint8Array(col) }),
     },
     indices: nv > 65535 ? new Uint32Array(idx) : new Uint16Array(idx),
@@ -863,7 +944,7 @@ function buildTrees(x, y, d, heights) {
     boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
   });
   return new Primitive({
-    geometryInstances: new GeometryInstance({ geometry }),
+    geometryInstances: new GeometryInstance({ geometry, modelMatrix }),
     appearance: buildingAppearance(),
     asynchronous: false, compressVertices: false, allowPicking: false, releaseGeometryInstances: true,
   });
@@ -1018,10 +1099,31 @@ function buildingAppearance() {
         float night = 1.0 - smoothstep(0.35, 1.1, lightI);
         vec3 emissive = vec3(0.0);
         float dist = length(v_positionEC);
-        if (v_st.y >= 0.0) {
-          // wall: floors every 3.1 m, window bays every 2.6-3.6 m (per building)
+        bool tall = v_st.x >= 50000.0;                                 // towers are flagged with +100000
+        float sx = tall ? v_st.x - 100000.0 : v_st.x;
+        if (v_st.y >= 0.0 && tall) {
+          // curtain wall: big glass panels between thin mullions, a slab band per floor
+          float bay = 1.5 + seed * 0.5;
+          vec2 cell = vec2(sx / bay, v_st.y / 3.8);
+          vec2 f = fract(cell);
+          float frame = 1.0 - step(0.07, f.x) * step(f.x, 0.96);
+          float slab = 1.0 - step(0.13, f.y);
+          float near = 1.0 - smoothstep(300.0, 1500.0, dist);
+          // glass: dark blue-grey, lighter higher up (sky reflection), slight per-building tint
+          vec3 glass = mix(vec3(0.15, 0.20, 0.26), vec3(0.32, 0.42, 0.52), clamp(v_st.y / 350.0, 0.0, 1.0) * 0.6 + seed * 0.25);
+          base = mix(glass, base * 0.85, max(frame, slab) * mix(0.35, 0.9, near));
+          // night: whole floor sections lit together, soft; one warm or cool tone per building; a faint
+          // overall glow keeps the tower's silhouette readable
+          float section = floor(cell.x / (3.0 + floor(seed * 5.0)));
+          float r = hash(vec2(floor(cell.y), section) + seed * 91.0);
+          float on = step(0.52, r) * (1.0 - frame) * (1.0 - slab * near);
+          vec3 tone = mix(vec3(1.0, 0.85, 0.6), vec3(0.86, 0.93, 1.0), step(0.55, fract(seed * 7.13)));
+          emissive = night * tone * (on * mix(0.26, 0.5, near) + 0.07);
+          base = mix(base, base * 0.7, night * 0.5);                    // glass reads darker than walls at night
+        } else if (v_st.y >= 0.0) {
+          // ordinary wall: floors every 3.1 m, window bays every 2.6-3.6 m (per building)
           float bay = 2.6 + seed * 1.0;
-          vec2 cell = vec2(v_st.x / bay, (v_st.y - 0.4) / 3.1);
+          vec2 cell = vec2(sx / bay, (v_st.y - 0.4) / 3.1);
           vec2 f = fract(cell);
           float win = step(0.2, f.x) * step(f.x, 0.8) * step(0.28, f.y) * step(f.y, 0.8) * step(1.0, cell.y);
           float near = 1.0 - smoothstep(220.0, 900.0, dist);            // fade the pattern out with distance
@@ -1030,9 +1132,9 @@ function buildingAppearance() {
           base = mix(base, glass, win * near * 0.8);
           base = mix(base, base * 0.93, (1.0 - near) * 0.5);          // far: slight average darkening
           base *= 1.0 - 0.05 * step(0.95, f.y) * near;               // floor lines
-          // some windows lit at night (warm, a few cool)
-          float lit = win * step(0.52, r) * night;
-          emissive = lit * mix(vec3(1.0, 0.78, 0.46), vec3(0.85, 0.92, 1.0), step(0.9, r)) * mix(0.35, 0.9, near);
+          // about 3 in 10 windows lit at night (warm, a few cool); dimmer far away
+          float lit = win * step(0.7, r) * night;
+          emissive = lit * mix(vec3(1.0, 0.78, 0.46), vec3(0.85, 0.92, 1.0), step(0.93, r)) * mix(0.18, 0.7, near);
         } else if (v_st.y < -1.5) {
           // gable end: plain wall, no windows
         } else {

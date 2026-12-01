@@ -5,8 +5,8 @@
 //    selection and camera tracking keep working, plus one point in a shared PointPrimitiveCollection;
 //  - only the nearest aircraft (within modelRangeKm, at most MAX_MODELS, plus the selected one) get
 //    model + label graphics attached. The near set is re-evaluated every NEAR_MS.
-import { CONFIG } from './config.js?v=9aec9f7610';
-import { resolveModel, typeCode } from './models.js?v=9aec9f7610';
+import { CONFIG } from './config.js?v=3ca16e3e71';
+import { resolveModel, typeCode } from './models.js?v=3ca16e3e71';
 
 const R = 6371008.8;
 const KT = 0.514444;
@@ -351,14 +351,15 @@ export class Traffic {
       if (d2 < (s.near ? keep2 : add2)) cand.push([d2, s]);
     }
     cand.sort((a, b) => a[0] - b[0]);
-    const want = new Set(cand.slice(0, MAX_MODELS).map(c => c[1]));
+    const max = this.maxModels || MAX_MODELS;
+    const want = new Set(cand.slice(0, max).map(c => c[1]));
     if (this.pinned && this.ac.has(this.pinned.cs)) {
       want.add(this.pinned);
       this.setNear(this.pinned, true);                // never wait for the selected one
     }
     // drop models right away (cheap); add new ones a few per frame, nearest first (no hitches)
     for (const s of this.ac.values()) if (s.near && !want.has(s)) this.setNear(s, false);
-    this.queue = cand.slice(0, MAX_MODELS).map(c => c[1]).filter(s => !s.near);
+    this.queue = cand.slice(0, max).map(c => c[1]).filter(s => !s.near);
     this.nearCount = want.size;
   }
 
