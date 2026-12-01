@@ -1,8 +1,8 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=2b528389fc';
-import { setVectorTilesUrl } from './prefetch.js?v=2b528389fc';
+import { loadTile as loadTerrainTile } from './terrain.js?v=e18fbf9754';
+import { setVectorTilesUrl } from './prefetch.js?v=e18fbf9754';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -10,6 +10,8 @@ const TILEJSON = 'https://tiles.openfreemap.org/planet';
 const MAX_CONCURRENT = 3;
 const MAX_TILES_FALLBACK = 160;  // cached building tiles (was 40: tiles reloaded when panning back)
 let GROUND_LIFT = 0;            // metres added to light/lane heights (Google 3D mode, see lightsOnly)
+let EXTERNAL_RUNWAYS = false;   // true once runwaylights.js has real runway data (then runways are skipped here)
+export function groundLift() { return GROUND_LIFT; }
 const SHOW_BELOW_M = 30000;      // camera height above ground under which buildings / lights are drawn
 
 // ------------------------------------------------------------ night light styles
@@ -250,6 +252,14 @@ export class Buildings {
     this.tiles.clear(); this.lightTiles.clear();
   }
 
+  /** Runway lights now come from runwaylights.js: rebuild the light tiles without their runway lights. */
+  useExternalRunways() {
+    if (EXTERNAL_RUNWAYS) return;
+    EXTERNAL_RUNWAYS = true;
+    this.lightsCol.removeAll();
+    this.lightTiles.clear();
+  }
+
   /** 0 day … 1 night: street / window / airport lights show from dusk on. */
   setNight(n) {
     this.night = n;
@@ -453,9 +463,13 @@ export class Buildings {
     const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
     const ground = (px, py) => {
       if (!heights) return 0;
-      const u = Math.min(255, Math.max(0, Math.floor(px / ext * 256)));
-      const v = Math.min(255, Math.max(0, Math.floor(py / ext * 256)));
-      return heights[v * 256 + u] + GROUND_LIFT;
+      // bilinear between height samples (pixel centres), like the drawn terrain mesh
+      const fu = Math.min(254.999, Math.max(0, px / ext * 256 - 0.5));
+      const fv = Math.min(254.999, Math.max(0, py / ext * 256 - 0.5));
+      const u = Math.floor(fu), v = Math.floor(fv), a = fu - u, b = fv - v;
+      const i = v * 256 + u;
+      return (heights[i] * (1 - a) + heights[i + 1] * a) * (1 - b)
+           + (heights[i + 256] * (1 - a) + heights[i + 257] * a) * b + GROUND_LIFT;
     };
     const inside = (px, py) => px >= 0 && py >= 0 && px < ext && py < ext;
     const latC = toLat(ext / 2);
@@ -516,13 +530,14 @@ export class Buildings {
     for (const f of d.aeroway) {
       const cls = f.props.class;
       if (f.lines) {
+        if (cls === 'runway' && EXTERNAL_RUNWAYS) continue;          // drawn by runwaylights.js
         if (cls === 'runway') for (const ln of f.lines) {
           along(ln, 60, 23, 0.8, L_RWY); along(ln, 60, -23, 0.8, L_RWY); along(ln, 30, 0, 0.6, L_RWY_CL);
-        } else if (cls === 'taxiway' && !ring.outer) for (const ln of f.lines) along(ln, 30, 0, 0.6, L_TWY);
+        } else if (cls === 'taxiway' && !ring.outer) for (const ln of f.lines) along(ln, 30, 0, 0.25, L_TWY);
       } else if (f.polygons && !ring.outer) {
         for (const poly of f.polygons) {
           if (cls === 'apron') along(poly[0], 90, 0, 22, L_FLOOD);
-          else if (cls === 'runway') along(poly[0], 60, 0, 0.8, L_RWY);
+          else if (cls === 'runway' && !EXTERNAL_RUNWAYS) along(poly[0], 60, 0, 0.8, L_RWY);
         }
       }
     }

@@ -1,13 +1,14 @@
-import { CONFIG } from './config.js?v=2b528389fc';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=2b528389fc';
-import { enableGeoid } from './geoid.js?v=2b528389fc';
-import { loadManifest } from './models.js?v=2b528389fc';
-import { Traffic } from './traffic.js?v=2b528389fc';
-import { Buildings, setPerf } from './buildings.js?v=2b528389fc';
-import { Effects } from './effects.js?v=2b528389fc';
-import { flyCinematic, cancelFlight } from './fly.js?v=2b528389fc';
-import { Cars } from './cars.js?v=2b528389fc';
-import { warmWorld } from './prefetch.js?v=2b528389fc';
+import { CONFIG } from './config.js?v=e18fbf9754';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=e18fbf9754';
+import { enableGeoid } from './geoid.js?v=e18fbf9754';
+import { loadManifest } from './models.js?v=e18fbf9754';
+import { Traffic } from './traffic.js?v=e18fbf9754';
+import { Buildings, setPerf } from './buildings.js?v=e18fbf9754';
+import { Effects } from './effects.js?v=e18fbf9754';
+import { flyCinematic, cancelFlight } from './fly.js?v=e18fbf9754';
+import { Cars } from './cars.js?v=e18fbf9754';
+import { warmWorld } from './prefetch.js?v=e18fbf9754';
+import { RunwayLights } from './runwaylights.js?v=e18fbf9754';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -89,6 +90,7 @@ function sunElevation(lat, lon, ms) {
   return Math.asin(Math.sin(lat * r) * Math.sin(dec) + Math.cos(lat * r) * Math.cos(dec) * Math.cos(ha)) / r;
 }
 
+let runwayLights = null;
 let lightMode = 'auto', nightLayer = null, effects = null, dayLayer = null, warmLayer = null, pinkLayer = null, blueLayer = null;
 // Lighting modes: auto (real sun at the selected aircraft, else at the view), or a forced phase.
 // Everything is driven by one number, the sun elevation:
@@ -167,6 +169,7 @@ function updateLight() {
   if (effects) effects.night = Math.max(night, lightMode === 'day' ? 0.15 : 0);
   if (buildings) buildings.setNight(night);
   if (cars) cars.setNight(night);
+  if (runwayLights) runwayLights.setNight(night);
   if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;
   if (googleTiles) {
     const u = (k, v) => GOOGLE_GRADE.setUniform(k, v);
@@ -401,6 +404,60 @@ document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'h' || e.key === 'H') setPanels(document.body.classList.contains('ui-hidden'));
 });
+
+// Arrow keys: ↑↓ move forward / back and ←→ sideways (level with the ground, faster the higher you are);
+// with Shift, ←→ turn and ↑↓ tilt. Holding a key moves smoothly every frame. Stops following / flights.
+{
+  const held = new Set();
+  const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  let shift = false, last = 0;
+  document.addEventListener('keydown', e => {
+    if (!ARROWS.includes(e.key) || e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    if (!held.size) {                                   // first key: take the camera back
+      cancelFlight();
+      if (chase) setChase(false);
+      if (viewer.trackedEntity) { viewer.trackedEntity = undefined; $('b-follow').classList.remove('on'); }
+      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    }
+    held.add(e.key);
+    shift = e.shiftKey;
+  });
+  document.addEventListener('keyup', e => { held.delete(e.key); shift = e.shiftKey; });
+  window.addEventListener('blur', () => held.clear());
+  scene.preRender.addEventListener(() => {
+    const t = performance.now();
+    const dt = Math.min(0.25, (t - (last || t)) / 1000);  // keeps its speed on slow machines too
+    last = t;
+    if (!held.size) return;
+    const cam = viewer.camera;
+    const fwd = (held.has('ArrowUp') ? 1 : 0) - (held.has('ArrowDown') ? 1 : 0);
+    const side = (held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0);
+    if (shift) {                                        // turn / tilt in place
+      cam.setView({ orientation: {
+        heading: cam.heading + side * 0.9 * dt,
+        pitch: CMath.clamp(cam.pitch + fwd * 0.8 * dt, -CMath.PI_OVER_TWO, 0.3),
+        roll: 0,
+      } });
+      return;
+    }
+    const c = cam.positionCartographic;
+    const g = scene.globe.getHeight(c) ?? 0;
+    const speed = Math.max(40, (c.height - g) * 0.9);   // m/s: about one camera height per second
+    const enu = Cesium.Transforms.eastNorthUpToFixedFrame(cam.positionWC);
+    const east = Cesium.Matrix4.getColumn(enu, 0, new Cesium.Cartesian4());
+    const north = Cesium.Matrix4.getColumn(enu, 1, new Cesium.Cartesian4());
+    const h = cam.heading;
+    const f = new Cartesian3(Math.sin(h) * east.x + Math.cos(h) * north.x, Math.sin(h) * east.y + Math.cos(h) * north.y, Math.sin(h) * east.z + Math.cos(h) * north.z);
+    const r = new Cartesian3(Math.cos(h) * east.x - Math.sin(h) * north.x, Math.cos(h) * east.y - Math.sin(h) * north.y, Math.cos(h) * east.z - Math.sin(h) * north.z);
+    const move = Cartesian3.add(Cartesian3.multiplyByScalar(f, fwd * speed * dt, f), Cartesian3.multiplyByScalar(r, side * speed * dt, r), new Cartesian3());
+    const pos = Cartesian3.add(cam.positionWC, move, new Cartesian3());
+    // keep the height above the ellipsoid (moving "level" on a curved earth)
+    const pc = Cesium.Cartographic.fromCartesian(pos);
+    pc.height = c.height;
+    cam.setView({ destination: Cesium.Cartographic.toCartesian(pc), orientation: { heading: cam.heading, pitch: cam.pitch, roll: 0 } });
+  });
+}
 lightMode = load('lightMode', 'auto');
 if (!['auto', 'day', 'dawn', 'dusk', 'night'].includes(lightMode)) lightMode = 'auto';
 
@@ -886,6 +943,12 @@ function savedView() {
     cars = new Cars(viewer, buildings);
     $('t-bldg').hidden = true;
   }
+  // runway lighting from real runway ends (OurAirports), both ground modes
+  runwayLights = new RunwayLights(viewer, {
+    lift: mode === 'open' ? 0 : 3,
+    focus: () => buildings.focus(),
+    onReady: () => buildings.useExternalRunways(),
+  });
   applyLight();                              // hand the current night level to the new layers
   await loadManifest();
   traffic.start();
@@ -925,4 +988,4 @@ function savedView() {
   }
 })();
 
-window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, googleGrade: GOOGLE_GRADE };   // handy in the console
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE };   // handy in the console

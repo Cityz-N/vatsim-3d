@@ -8,6 +8,7 @@ VATSIM 3D only displays data and assets made by others. Thank you to all of them
 | Airport names and positions (search) | [VATSpy Data Project](https://github.com/vatsimnetwork/vatspy-data-project) | see that repository |
 | 3D engine | [CesiumJS](https://cesium.com/platform/cesiumjs/) 1.147, loaded from jsDelivr | Apache-2.0 |
 | Satellite imagery | Esri World Imagery (Esri, Maxar, Earthstar Geographics, GIS User Community) | Esri terms of use, attribution required |
+| Runway ends, widths and lighting (runway lights) | [OurAirports](https://ourairports.com/data/) `runways.csv`, fetched live by the visitor's browser | Public domain |
 | City lights at night (real day/night mode) | NASA Black Marble 2016 (VIIRS), via [NASA GIBS](https://www.earthdata.nasa.gov/engage/open-data-services-software/earthdata-developer-portal/gibs-api) | NASA open data, attribution |
 | Terrain | [Mapzen / Tilezen Terrarium](https://registry.opendata.aws/terrain-tiles/) on AWS Open Data | open data, attribution |
 | 3D buildings | [OpenFreeMap](https://openfreemap.org) tiles, [© OpenMapTiles](https://www.openmaptiles.org/), data [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) | ODbL (data), OpenFreeMap terms |

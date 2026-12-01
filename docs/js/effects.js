@@ -156,10 +156,17 @@ export class Effects {
       const q = s.entity.orientation.getValue(time);
       if (!pos || !q) continue;
       if (s.onGround) {
+        // the same surface height Cesium clamps the model to (terrain, or Google's 3D tiles when the globe
+        // is hidden), refreshed 4x a second; the reported altitude can be metres off on the ground
         const c = Cartographic.fromCartesian(pos, undefined, this._c);
-        const h = this.viewer.scene.globe.getHeight(c);
-        if (h !== undefined) { c.height = h; Cartographic.toCartesian(c, undefined, pos); }
-      }
+        if (!fx.hNext || now > fx.hNext) {
+          fx.hNext = now + 0.25;
+          const sc = this.viewer.scene;
+          const h = sc.globe.show ? sc.globe.getHeight(c) : sc.getHeight(c, Cesium.HeightReference.CLAMP_TO_GROUND);
+          if (h !== undefined && Number.isFinite(h)) fx.hGround = h;
+        }
+        if (fx.hGround !== undefined) { c.height = fx.hGround; Cartographic.toCartesian(c, undefined, pos); }
+      } else fx.hGround = undefined;
       Matrix4.fromRotationTranslation(Matrix3.fromQuaternion(q, this._r), pos, this._m);
 
       for (const l of fx.lights) {
