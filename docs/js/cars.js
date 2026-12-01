@@ -1,7 +1,7 @@
 // Night traffic: not car models, just their lights moving along the roads (headlights white when coming
 // towards the camera, taillights red when going away). Roads come from the building tiles (OSM via
 // OpenFreeMap). Busy roads get many more cars per km than small streets.
-import { PERF } from './buildings.js?v=d39b8bb536';
+import { PERF } from './buildings.js?v=bb2e3cf743';
 
 const { Cartesian3, Color, NearFarScalar } = Cesium;
 

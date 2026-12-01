@@ -1,13 +1,13 @@
-import { CONFIG } from './config.js?v=d39b8bb536';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=d39b8bb536';
-import { enableGeoid } from './geoid.js?v=d39b8bb536';
-import { loadManifest } from './models.js?v=d39b8bb536';
-import { Traffic } from './traffic.js?v=d39b8bb536';
-import { Buildings, setPerf } from './buildings.js?v=d39b8bb536';
-import { Effects } from './effects.js?v=d39b8bb536';
-import { flyCinematic, cancelFlight } from './fly.js?v=d39b8bb536';
-import { Cars } from './cars.js?v=d39b8bb536';
-import { warmWorld } from './prefetch.js?v=d39b8bb536';
+import { CONFIG } from './config.js?v=bb2e3cf743';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=bb2e3cf743';
+import { enableGeoid } from './geoid.js?v=bb2e3cf743';
+import { loadManifest } from './models.js?v=bb2e3cf743';
+import { Traffic } from './traffic.js?v=bb2e3cf743';
+import { Buildings, setPerf } from './buildings.js?v=bb2e3cf743';
+import { Effects } from './effects.js?v=bb2e3cf743';
+import { flyCinematic, cancelFlight } from './fly.js?v=bb2e3cf743';
+import { Cars } from './cars.js?v=bb2e3cf743';
+import { warmWorld } from './prefetch.js?v=bb2e3cf743';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
