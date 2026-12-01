@@ -4,6 +4,7 @@ import { loadManifest } from './models.js';
 import { Traffic } from './traffic.js';
 import { Buildings } from './buildings.js';
 import { Effects } from './effects.js';
+import { flyCinematic, cancelFlight } from './fly.js';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -386,8 +387,8 @@ document.addEventListener('click', e => {
 $('t-world').onclick = () => {
   select(null);
   const c = viewer.camera.positionCartographic;
-  viewer.camera.flyTo({ destination: Cartesian3.fromRadians(c.longitude, Math.max(-0.6, Math.min(0.9, c.latitude)), 1.4e7),
-                        orientation: { heading: 0, pitch: -CMath.PI_OVER_TWO, roll: 0 }, duration: 2 });
+  const below = Cartesian3.fromRadians(c.longitude, Math.max(-0.6, Math.min(0.9, c.latitude)), 0);
+  flyCinematic(viewer, { target: () => below, heading: 0, pitch: -CMath.PI_OVER_TWO + 0.001, range: 1.4e7 });
 };
 setTimeout(() => $('hint').classList.add('gone'), 7000);
 
@@ -533,6 +534,7 @@ $('info-close').onclick = () => select(null);
 
 $('b-follow').onclick = () => {
   if (!selected) return;
+  cancelFlight();
   setChase(false);
   const on = viewer.trackedEntity !== selected;
   viewer.trackedEntity = on ? selected : undefined;
@@ -545,6 +547,7 @@ $('b-cockpit').onclick = () => {
   setChase(!chase);
 };
 function setChase(on) {
+  if (on) cancelFlight();
   chase = on;
   $('b-cockpit').classList.toggle('on', on);
   if (!on) viewer.camera.lookAtTransform(Matrix4.IDENTITY);
@@ -636,17 +639,22 @@ function flyToAircraft(entity) {
   select(entity);
   viewer.trackedEntity = undefined;
   setChase(false);
-  viewer.flyTo(entity, { duration: 2.5, offset: new HeadingPitchRange(CMath.toRadians(200), CMath.toRadians(-18), 900) })
-    .then(ok => { if (ok && selected === entity && !chase) { viewer.trackedEntity = entity; $('b-follow').classList.add('on'); } });
+  const s = entity.vatsim;
+  const range = Math.max(250, 24 * (s.model?.scale || 1) * (s.model?.length || 38));
+  // end slightly behind and to the left of the aircraft, looking the way it flies
+  const heading = CMath.toRadians(traffic.snapshot(s).hdg + 25);
+  flyCinematic(viewer, {
+    target: () => entity.position.getValue(viewer.clock.currentTime),
+    heading, pitch: CMath.toRadians(s.onGround ? -22 : -14), range,
+  }).then(ok => { if (ok && selected === entity && !chase) { viewer.trackedEntity = entity; $('b-follow').classList.add('on'); } });
 }
 
 function flyToAirport(a) {
   select(null);
   history.replaceState(null, '', '#' + a.icao);
-  const c = Cartesian3.fromDegrees(a.lon, a.lat, 0);
-  viewer.camera.flyToBoundingSphere(new BoundingSphere(c, 1500), {
-    duration: 3, offset: new HeadingPitchRange(CMath.toRadians(20), CMath.toRadians(-32), 5500),
-  });
+  const elev = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(a.lon, a.lat)) || 0;
+  const c = Cartesian3.fromDegrees(a.lon, a.lat, elev);
+  flyCinematic(viewer, { target: () => c, heading: CMath.toRadians(20), pitch: CMath.toRadians(-32), range: 6500 });
 }
 
 let buildings = null;

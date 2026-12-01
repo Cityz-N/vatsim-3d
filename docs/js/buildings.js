@@ -429,18 +429,23 @@ export class Buildings {
     return pc;
   }
 
+  /** One tile of buildings as a single custom mesh: walls carry (metres along the facade, height) so the
+   *  shader can paint floors and windows; roofs are triangulated flat tops. */
   build(x, y, extent, features, heights) {
-    const instances = [];
     const toLon = px => (x + px / extent) / N * 360 - 180;
-    const toLat = py => {
-      const n = Math.PI * (1 - 2 * (y + py / extent) / N);
-      return Math.atan(Math.sinh(n)) * 180 / Math.PI;
-    };
+    const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / extent) / N))) * 180 / Math.PI;
     const ground = (px, py) => {
       if (!heights) return 0;
       const u = Math.min(255, Math.max(0, Math.floor(px / extent * 256)));
       const v = Math.min(255, Math.max(0, Math.floor(py / extent * 256)));
       return heights[v * 256 + u];
+    };
+    const pos = [], nor = [], st = [], col = [], idx = [];
+    let nv = 0;
+    const scratch = new Cartesian3(), up = new Cartesian3(), e = new Cartesian3(), nrm = new Cartesian3();
+    const vert = (p, n, s, t, c) => {
+      pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); st.push(s, t); col.push(c[0], c[1], c[2], c[3]);
+      return nv++;
     };
     for (const f of features) {
       if (f.props.hide_3d) continue;                       // outline of a building drawn by its parts
@@ -449,32 +454,162 @@ export class Buildings {
       if (minH >= h) continue;
       for (const poly of f.polygons) {
         const outer = poly[0];
-        // keep each building in exactly one tile: skip ones centred in the neighbour's buffer
         let sx = 0, sy = 0;
         for (const p of outer) { sx += p[0]; sy += p[1]; }
         sx /= outer.length; sy /= outer.length;
-        if (sx < 0 || sy < 0 || sx >= extent || sy >= extent) continue;
+        if (sx < 0 || sy < 0 || sx >= extent || sy >= extent) continue;   // each building in one tile only
         const base = ground(sx, sy) - 1.5;
-        const pos = r => r.map(p => Cartesian3.fromDegrees(toLon(p[0]), toLat(p[1])));
-        const tone = 0.93 + ((sx * 7 + sy * 13) % 5) * 0.012 - Math.min(0.08, h / 900);
-        instances.push(new GeometryInstance({
-          geometry: new PolygonGeometry({
-            polygonHierarchy: new PolygonHierarchy(pos(outer), poly.slice(1).map(hr => new PolygonHierarchy(pos(hr)))),
-            height: base + minH,
-            extrudedHeight: base + h + 1.5,
-            vertexFormat: PerInstanceColorAppearance.VERTEX_FORMAT,
-          }),
-          attributes: { color: ColorGeometryInstanceAttribute.fromColor(new Color(tone * 0.97, tone * 0.985, tone, 1)) },
-        }));
+        const z0 = base + minH, z1 = base + h + 1.5;
+        const seed = Math.floor(Math.abs(Math.sin(sx * 12.9898 + sy * 78.233) * 43758.5453) % 1 * 255);
+        const [wall, roof] = buildingColours(f.props, h, seed);
+        const centre = Cartesian3.fromDegrees(toLon(sx), toLat(sy), z0);
+        // walls, ring by ring (holes = courtyards face inwards)
+        poly.forEach((ring, ri) => {
+          let s = 0;
+          for (let i = 0; i < ring.length; i++) {
+            const a = ring[i], b = ring[(i + 1) % ring.length];
+            if (a[0] === b[0] && a[1] === b[1]) continue;
+            const A0 = Cartesian3.fromDegrees(toLon(a[0]), toLat(a[1]), z0), A1 = Cartesian3.fromDegrees(toLon(a[0]), toLat(a[1]), z1);
+            const B0 = Cartesian3.fromDegrees(toLon(b[0]), toLat(b[1]), z0), B1 = Cartesian3.fromDegrees(toLon(b[0]), toLat(b[1]), z1);
+            const len = Cartesian3.distance(A0, B0);
+            Cartesian3.subtract(B0, A0, e);
+            Cartesian3.normalize(A0, up);
+            Cartesian3.normalize(Cartesian3.cross(e, up, nrm), nrm);
+            // point away from the building (towards the courtyard for holes)
+            Cartesian3.subtract(Cartesian3.midpoint(A0, B0, scratch), centre, scratch);
+            const out = Cartesian3.dot(nrm, scratch) > 0;
+            if (out === (ri > 0)) Cartesian3.negate(nrm, nrm);
+            const i0 = vert(A0, nrm, s, minH, wall), i1 = vert(B0, nrm, s + len, minH, wall);
+            const i2 = vert(B1, nrm, s + len, h + 1.5, wall), i3 = vert(A1, nrm, s, h + 1.5, wall);
+            idx.push(i0, i1, i2, i0, i2, i3);
+            s += len;
+          }
+        });
+        // roof: flat top, triangulated in tile coordinates (st = -1 marks roof for the shader)
+        const flat = [], holes = [];
+        poly.forEach((ring, ri) => { if (ri) holes.push(flat.length); for (const p of ring) flat.push(new Cesium.Cartesian2(p[0], p[1])); });
+        let tris;
+        try { tris = Cesium.PolygonPipeline.triangulate(flat, holes); } catch { tris = null; }
+        if (!tris || !tris.length) continue;
+        Cartesian3.normalize(centre, up);
+        const first = nv;
+        for (const p of flat) vert(Cartesian3.fromDegrees(toLon(p.x), toLat(p.y), z1), up, -1, -1, roof);
+        for (const t of tris) idx.push(first + t);
       }
     }
-    if (!instances.length) return null;
+    if (!nv) return null;
+    const positions = new Float64Array(pos);
+    const geometry = new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: positions }),
+        normal: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: new Float32Array(nor) }),
+        st: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 2, values: new Float32Array(st) }),
+        color: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.UNSIGNED_BYTE, componentsPerAttribute: 4, normalize: true, values: new Uint8Array(col) }),
+      },
+      indices: nv > 65535 ? new Uint32Array(idx) : new Uint16Array(idx),
+      primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+    });
     return new Primitive({
-      geometryInstances: instances,
-      appearance: new PerInstanceColorAppearance({ translucent: false, closed: true }),
-      asynchronous: true,
+      geometryInstances: new GeometryInstance({ geometry }),
+      appearance: buildingAppearance(),
+      asynchronous: false,               // custom geometry is built here, not in a worker
+      compressVertices: false,
       allowPicking: false,               // never steal clicks from aircraft
       releaseGeometryInstances: true,
     });
   }
+}
+
+// ------------------------------------------------------------ building look
+/** Wall + roof colours (RGBA bytes; wall alpha carries a per-building random seed for the shader). */
+function buildingColours(props, h, seed) {
+  const r = seed / 255;
+  const pick = (list) => list[Math.floor(r * list.length) % list.length];
+  let wall;
+  if (h >= 30) wall = pick([[214, 220, 228], [200, 210, 222], [226, 228, 230], [190, 202, 214]]);       // towers: glass/steel
+  else if (h >= 12) wall = pick([[232, 226, 214], [224, 220, 212], [214, 214, 210], [236, 232, 222], [222, 212, 198]]);
+  else wall = pick([[238, 230, 216], [230, 218, 200], [222, 206, 188], [240, 236, 228], [214, 196, 178]]);  // houses
+  // OSM building:colour when tagged (mixed in gently to keep the overall look calm)
+  const c = typeof props.colour === 'string' && /^#[0-9a-f]{6}$/i.test(props.colour) ? props.colour : null;
+  if (c) {
+    const v = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+    wall = wall.map((w, i) => Math.round(w * 0.65 + v[i] * 0.35));
+  }
+  const roof = h <= 12 && r < 0.6 ? pick([[176, 104, 82], [160, 92, 74], [150, 112, 96]])               // tiled roofs
+    : pick([[132, 138, 146], [118, 124, 132], [150, 152, 154]]);                                      // flat / grey
+  return [[...wall, seed], [...roof, seed]];
+}
+
+let _appearance = null;
+function buildingAppearance() {
+  if (_appearance) return _appearance;
+  _appearance = new Cesium.Appearance({
+    translucent: false,
+    closed: false,
+    renderState: { depthTest: { enabled: true }, depthMask: true, cull: { enabled: false } },
+    vertexShaderSource: `
+      in vec3 position3DHigh;
+      in vec3 position3DLow;
+      in vec3 normal;
+      in vec2 st;
+      in vec4 color;
+      in float batchId;
+      out vec3 v_positionEC;
+      out vec3 v_normalEC;
+      out vec2 v_st;
+      out vec4 v_color;
+      void main() {
+        vec4 p = czm_computePosition();
+        v_positionEC = (czm_modelViewRelativeToEye * p).xyz;
+        v_normalEC = czm_normal * normal;
+        v_st = st;
+        v_color = color;
+        gl_Position = czm_modelViewProjectionRelativeToEye * p;
+      }`,
+    fragmentShaderSource: `
+      in vec3 v_positionEC;
+      in vec3 v_normalEC;
+      in vec2 v_st;
+      in vec4 v_color;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main() {
+        vec3 n = normalize(v_normalEC);
+        vec3 base = v_color.rgb;
+        float seed = v_color.a;
+        // night level from the scene light strength (the app dims the light towards night)
+        float lightI = max(czm_lightColorHdr.r, max(czm_lightColorHdr.g, czm_lightColorHdr.b));
+        float night = 1.0 - smoothstep(0.35, 1.1, lightI);
+        vec3 emissive = vec3(0.0);
+        float dist = length(v_positionEC);
+        if (v_st.y >= 0.0) {
+          // wall: floors every 3.1 m, window bays every 2.6-3.6 m (per building)
+          float bay = 2.6 + seed * 1.0;
+          vec2 cell = vec2(v_st.x / bay, (v_st.y - 0.4) / 3.1);
+          vec2 f = fract(cell);
+          float win = step(0.2, f.x) * step(f.x, 0.8) * step(0.28, f.y) * step(f.y, 0.8) * step(1.0, cell.y);
+          float near = 1.0 - smoothstep(220.0, 900.0, dist);            // fade the pattern out with distance
+          float r = hash(floor(cell) + seed * 37.0);
+          vec3 glass = mix(vec3(0.20, 0.26, 0.33), vec3(0.36, 0.45, 0.56), r * 0.6 + seed * 0.4);
+          base = mix(base, glass, win * near * 0.8);
+          base = mix(base, base * 0.93, (1.0 - near) * 0.5);          // far: slight average darkening
+          base *= 1.0 - 0.05 * step(0.95, f.y) * near;               // floor lines
+          // some windows lit at night (warm, a few cool)
+          float lit = win * step(0.52, r) * night;
+          emissive = lit * mix(vec3(1.0, 0.78, 0.46), vec3(0.85, 0.92, 1.0), step(0.9, r)) * mix(0.35, 0.9, near);
+        } else {
+          base *= 0.95;
+        }
+        base *= mix(1.0, 0.38, night);                                // walls and roofs go dark at night
+        czm_materialInput mi;
+        mi.normalEC = n;
+        mi.positionToEyeEC = -v_positionEC;
+        czm_material m = czm_getDefaultMaterial(mi);
+        m.diffuse = czm_gammaCorrect(vec4(base, 1.0)).rgb;
+        m.emission = emissive;
+        m.alpha = 1.0;
+        out_FragColor = czm_phong(normalize(-v_positionEC), m, czm_lightDirectionEC);
+      }`,
+  });
+  return _appearance;
 }
