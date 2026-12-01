@@ -5,8 +5,8 @@
 //    selection and camera tracking keep working, plus one point in a shared PointPrimitiveCollection;
 //  - only the nearest aircraft (within modelRangeKm, at most MAX_MODELS, plus the selected one) get
 //    model + label graphics attached. The near set is re-evaluated every NEAR_MS.
-import { CONFIG } from './config.js?v=fdf4a88474';
-import { resolveModel, typeCode } from './models.js?v=fdf4a88474';
+import { CONFIG } from './config.js?v=63d7a61c3a';
+import { resolveModel, typeCode } from './models.js?v=63d7a61c3a';
 
 const R = 6371008.8;
 const KT = 0.514444;

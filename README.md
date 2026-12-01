@@ -25,8 +25,8 @@ Everything runs in the visitor's browser:
 | Buildings | OpenStreetMap via OpenFreeMap vector tiles, extruded on the fly |
 | Engine | CesiumJS |
 
-Optional: with a (free) Cesium ion token in `docs/js/config.js` (`cesiumIonToken`), the ground switches
-to Google Photorealistic 3D Tiles. Visitors never need an account; the token is the site owner's.
+Optional: Google Photorealistic 3D Tiles. Any visitor can paste their **own** free Cesium ion token in the
+gear menu (stored only in their browser, uses their own quota). Nobody needs an account for the normal view.
 
 ## Repository layout
 

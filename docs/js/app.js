@@ -1,12 +1,12 @@
-import { CONFIG } from './config.js?v=fdf4a88474';
-import { createTerrain } from './terrain.js?v=fdf4a88474';
-import { loadManifest } from './models.js?v=fdf4a88474';
-import { Traffic } from './traffic.js?v=fdf4a88474';
-import { Buildings, setPerf } from './buildings.js?v=fdf4a88474';
-import { Effects } from './effects.js?v=fdf4a88474';
-import { flyCinematic, cancelFlight } from './fly.js?v=fdf4a88474';
-import { Cars } from './cars.js?v=fdf4a88474';
-import { warmWorld } from './prefetch.js?v=fdf4a88474';
+import { CONFIG } from './config.js?v=63d7a61c3a';
+import { createTerrain } from './terrain.js?v=63d7a61c3a';
+import { loadManifest } from './models.js?v=63d7a61c3a';
+import { Traffic } from './traffic.js?v=63d7a61c3a';
+import { Buildings, setPerf } from './buildings.js?v=63d7a61c3a';
+import { Effects } from './effects.js?v=63d7a61c3a';
+import { flyCinematic, cancelFlight } from './fly.js?v=63d7a61c3a';
+import { Cars } from './cars.js?v=63d7a61c3a';
+import { warmWorld } from './prefetch.js?v=63d7a61c3a';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -213,19 +213,43 @@ viewer.clock.shouldAnimate = true;
   viewer.canvas.addEventListener('contextmenu', e => e.preventDefault());
 }
 
+function ionStatus(kind, text) {
+  const el = $('ion-status');
+  if (!el) return;
+  el.className = 'ion-status ' + kind;
+  el.textContent = text;
+}
+$('ion-token').value = load('ionToken', '') ? '••••••••••••' : '';
+$('ion-save').onclick = e => {
+  e.stopPropagation();
+  const v = $('ion-token').value.trim();
+  if (!v || v.startsWith('•')) return;
+  store('ionToken', v);
+  location.reload();                               // the ground source is chosen at startup
+};
+$('ion-clear').onclick = e => {
+  e.stopPropagation();
+  try { localStorage.removeItem('vatsim3d.ionToken'); } catch { /* ignore */ }
+  location.reload();
+};
+$('ion-token').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('ion-save').click(); });
+
 async function setupGround() {
   const params = new URLSearchParams(location.search);
-  const token = params.get('ion') || CONFIG.cesiumIonToken;
+  // a visitor's own token (gear menu, stored in this browser only), a ?ion= link, or the site config
+  const token = params.get('ion') || load('ionToken', '') || CONFIG.cesiumIonToken;
   if (token) {
     try {
       Cesium.Ion.defaultAccessToken = token;
       const tiles = await Cesium.createGooglePhotorealistic3DTileset();
       scene.primitives.add(tiles);
       scene.globe.show = false;
+      ionStatus('ok', 'Active: Google 3D is using your token.');
       return 'google';
     } catch (e) {
       console.warn('Google 3D tiles unavailable, falling back', e);
       scene.globe.show = true;
+      ionStatus('bad', 'That token did not work (wrong, expired or quota used up). Showing the free view.');
     }
   }
   dayLayer = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
