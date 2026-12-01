@@ -2,6 +2,8 @@
 // (accelerating, then slowing down), zoom back in to the final view. Replaces Cesium's flyTo, whose path
 // swings the camera around on long trips.
 
+import { prefetchArea } from './prefetch.js?v=fdf4a88474';
+
 const { Cartesian3, Cartographic, Math: CMath } = Cesium;
 const R = 6371008.8;
 
@@ -55,6 +57,11 @@ export function flyCinematic(viewer, { target, heading, pitch, range }) {
   const h0 = Math.max(50, start.height), hd0 = cam.heading, p0 = cam.pitch;
   const end0 = viewpoint(target(), heading, pitch, range);
   const dist = slerp(start, end0, 1).ang * R;                          // metres along the ground
+  // long trips: start downloading the destination now, so the descent lands on a ready scene
+  if (dist > 20000) {
+    const tc = Cartographic.fromCartesian(target());
+    prefetchArea(CMath.toDegrees(tc.longitude), CMath.toDegrees(tc.latitude));
+  }
   const h1 = Math.max(50, end0.height);
   // how high to go: enough to see both ends; capped so the other side of the world is ~9,000 km up
   const peak = Math.max(h0, h1, Math.min(9e6, dist * 0.55));

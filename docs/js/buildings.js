@@ -1,7 +1,8 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=c04d4130ac';
+import { loadTile as loadTerrainTile } from './terrain.js?v=fdf4a88474';
+import { setVectorTilesUrl } from './prefetch.js?v=fdf4a88474';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -208,7 +209,7 @@ export class Buildings {
     this.lightInflight = 0;
     this.night = 0;
     this.inRange = false;
-    fetch(TILEJSON).then(r => r.json()).then(j => { this.url = j.tiles[0]; }).catch(e => console.warn('buildings', e));
+    fetch(TILEJSON).then(r => r.json()).then(j => { this.url = j.tiles[0]; setVectorTilesUrl(this.url); }).catch(e => console.warn('buildings', e));
     setInterval(() => this.update(), 500);
   }
 

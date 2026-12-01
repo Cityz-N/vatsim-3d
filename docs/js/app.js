@@ -1,11 +1,12 @@
-import { CONFIG } from './config.js?v=c04d4130ac';
-import { createTerrain } from './terrain.js?v=c04d4130ac';
-import { loadManifest } from './models.js?v=c04d4130ac';
-import { Traffic } from './traffic.js?v=c04d4130ac';
-import { Buildings, setPerf } from './buildings.js?v=c04d4130ac';
-import { Effects } from './effects.js?v=c04d4130ac';
-import { flyCinematic, cancelFlight } from './fly.js?v=c04d4130ac';
-import { Cars } from './cars.js?v=c04d4130ac';
+import { CONFIG } from './config.js?v=fdf4a88474';
+import { createTerrain } from './terrain.js?v=fdf4a88474';
+import { loadManifest } from './models.js?v=fdf4a88474';
+import { Traffic } from './traffic.js?v=fdf4a88474';
+import { Buildings, setPerf } from './buildings.js?v=fdf4a88474';
+import { Effects } from './effects.js?v=fdf4a88474';
+import { flyCinematic, cancelFlight } from './fly.js?v=fdf4a88474';
+import { Cars } from './cars.js?v=fdf4a88474';
+import { warmWorld } from './prefetch.js?v=fdf4a88474';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -234,9 +235,9 @@ async function setupGround() {
   }));
   // city lights on the night side (real day/night mode only): NASA GIBS VIIRS, no key
   nightLayer = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
-    url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_CityLights_2012/default/2012-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpg',
+    url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',
     maximumLevel: 8,
-    credit: 'City lights: NASA Earth Observatory / GIBS',
+    credit: 'Night lights: NASA Black Marble 2016 / GIBS',
   }));
   nightLayer.dayAlpha = 0.0;
   nightLayer.nightAlpha = 0.7;            // the source is low-res; full strength looks blown out up close
@@ -785,6 +786,8 @@ function savedView() {
   } else $('t-bldg').hidden = true;
   await loadManifest();
   traffic.start();
+  // a few seconds in (after the first view has loaded): whole-Earth low-detail imagery into the cache
+  setTimeout(() => { if (perfMode !== 'low') warmWorld(); }, 8000);
   await loadAirports();
 
   renderNet();
