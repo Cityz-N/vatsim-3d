@@ -660,8 +660,32 @@ function flyToAirport(a) {
 let buildings = null;
 
 // ---------------------------------------------------------------- boot
+// Remember where you were: camera view + selected aircraft, restored on reload.
+const VIEW_KEY = 'view';
+function saveView() {
+  const c = viewer.camera, p = c.positionCartographic;
+  if (!isFinite(p.height)) return;
+  store(VIEW_KEY, JSON.stringify({
+    lon: CMath.toDegrees(p.longitude), lat: CMath.toDegrees(p.latitude), h: p.height,
+    heading: c.heading, pitch: c.pitch,
+    sel: selected?.id || null, follow: viewer.trackedEntity === selected && !!selected, chase,
+    hash: decodeURIComponent(location.hash.slice(1)).toUpperCase(),
+  }));
+}
+viewer.camera.moveEnd.addEventListener(saveView);
+setInterval(saveView, 3000);                 // also while following (the camera moves with the aircraft)
+addEventListener('pagehide', saveView);
+function savedView() {
+  try { const v = JSON.parse(load(VIEW_KEY, 'null')); return v && isFinite(v.lon) && isFinite(v.h) ? v : null; }
+  catch { return null; }
+}
+
 (async function boot() {
-  viewer.camera.setView({
+  const saved = savedView();
+  viewer.camera.setView(saved ? {
+    destination: Cartesian3.fromDegrees(saved.lon, saved.lat, Math.max(30, saved.h)),
+    orientation: { heading: saved.heading || 0, pitch: saved.pitch ?? CMath.toRadians(-35), roll: 0 },
+  } : {
     destination: Cartesian3.fromDegrees(CONFIG.start.lon, CONFIG.start.lat - 0.09, CONFIG.start.height),
     orientation: { heading: 0, pitch: CMath.toRadians(-35), roll: 0 },
   });
@@ -680,8 +704,24 @@ let buildings = null;
   await loadAirports();
 
   renderNet();
-  // deep link: #EGLL, #BAW123 or #1234567 (CID)
-  const tag = decodeURIComponent(location.hash.slice(1)).toUpperCase();
+  // deep link: #EGLL, #BAW123 or #1234567 (CID). Without one, re-select the aircraft you had selected
+  // (if it is still online) and pick up following / chase again.
+  let tag = decodeURIComponent(location.hash.slice(1)).toUpperCase();
+  // the address bar keeps #EGLL / #CALLSIGN after you move away; the same link as last time is a leftover,
+  // not a new request — the saved view wins. A different link (e.g. one someone sent) is followed.
+  if (tag && saved && saved.hash === tag) tag = '';
+  if (!tag && saved?.sel) {
+    const tryRestore = (n = 0) => {
+      const s = traffic.ac.get(saved.sel);
+      if (s) {
+        if (saved.follow || saved.chase) {
+          flyToAircraft(s.entity);                       // short hop: the camera is already close by
+          if (saved.chase) setTimeout(() => { if (selected === s.entity) $('b-cockpit').click(); }, 2500);
+        } else select(s.entity);
+      } else if (!traffic.count && n < 20) setTimeout(() => tryRestore(n + 1), 1000);
+    };
+    tryRestore();
+  }
   if (tag) {
     const tryLink = () => {
       const s = traffic.ac.get(tag) ||
