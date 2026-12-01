@@ -7,8 +7,8 @@ const Z = 14;
 const N = 2 ** Z;
 const TILEJSON = 'https://tiles.openfreemap.org/planet';
 const MAX_CONCURRENT = 3;
-const MAX_TILES = 40;            // cached tile primitives
-const SHOW_BELOW_M = 14000;      // camera height above ground under which buildings are drawn
+const MAX_TILES_FALLBACK = 160;  // cached building tiles (was 40: tiles reloaded when panning back)
+const SHOW_BELOW_M = 30000;      // camera height above ground under which buildings / lights are drawn
 
 // ------------------------------------------------------------ night light styles
 const lightStyle = (hex, size, glowAlpha, glowW) => {
@@ -17,7 +17,7 @@ const lightStyle = (hex, size, glowAlpha, glowW) => {
 };
 // pinpoints, like real lights seen from altitude (a soft 1 px halo, not blobs)
 const L_SODIUM = lightStyle('#ffae55', 1.6, 0.22, 1.2);       // residential street lights
-const L_LED = lightStyle('#fff2dc', 1.8, 0.22, 1.2);          // main roads
+const L_LED = lightStyle('#fff2dc', 1.5, 0.2, 1.0);           // main roads
 const L_WINDOW = lightStyle('#ffcf7a', 1.3, 0.15, 0.8);
 const L_WINDOW_COOL = lightStyle('#dfe9ff', 1.3, 0.15, 0.8);
 const L_RWY = lightStyle('#ffffff', 2.0, 0.25, 1.2);
@@ -25,13 +25,23 @@ const L_RWY_CL = lightStyle('#f3f6ff', 1.2, 0.15, 0.6);
 const L_TWY = lightStyle('#3dff80', 1.4, 0.2, 0.8);
 const L_FLOOD = lightStyle('#fff0cf', 3.0, 0.3, 2.5);         // apron floodlight masts
 const LIGHT_SCALE = new Cesium.NearFarScalar(300, 1.35, 15000, 0.45);
-const LIGHT_FADE = new Cesium.NearFarScalar(25000, 1, 60000, 0);
-// street-light spacing per OpenMapTiles road class (metres); both = poles on both sides
+const LIGHT_FADE = new Cesium.NearFarScalar(30000, 1, 70000, 0);
+// street-light spacing per OpenMapTiles road class (metres); both = poles on both sides;
+// major = also lit in the outer (z12) ring
 const ROAD_SPACING = {
-  motorway: { m: 55, white: true, both: true }, trunk: { m: 50, white: true, both: true },
-  primary: { m: 40, white: true }, secondary: { m: 38 }, tertiary: { m: 36 },
+  motorway: { m: 55, white: true, both: true, major: true }, trunk: { m: 50, white: true, major: true },
+  primary: { m: 40, white: true, major: true }, secondary: { m: 38, major: true }, tertiary: { m: 36, major: true },
   minor: { m: 34 }, service: { m: 45 },
 };
+// light tiles: z13 (all streets, windows, airports) around the view, z12 (main roads, runways) further out
+const LIGHT_RINGS = [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }];
+// Cache sizes scale with device memory (navigator.deviceMemory: GB, rounded, Chromium only; 4 if unknown).
+// Each light is a small JS object (~1 KB with its GPU share), so lights get a total budget, not a tile count.
+const DEVICE_GB = navigator.deviceMemory || 4;
+export const CACHE = DEVICE_GB >= 8 ? { tiles: 400, lights: 600000, lightTiles: 300 }
+                   : DEVICE_GB >= 4 ? { tiles: 200, lights: 300000, lightTiles: 160 }
+                   : { tiles: 80, lights: 110000, lightTiles: 70 };
+const MAX_LIGHT_TILES = CACHE.lightTiles;
 
 const { Cartesian3, Color, PolygonHierarchy, PolygonGeometry, GeometryInstance,
         ColorGeometryInstanceAttribute, PerInstanceColorAppearance, Primitive } = Cesium;
@@ -181,6 +191,8 @@ export class Buildings {
     this.collection = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.lightsCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.lightsCol.show = false;
+    this.lightTiles = new Map();  // "z/x/y" -> { pc, used }
+    this.lightInflight = 0;
     this.night = 0;
     this.inRange = false;
     fetch(TILEJSON).then(r => r.json()).then(j => { this.url = j.tiles[0]; }).catch(e => console.warn('buildings', e));
@@ -219,6 +231,8 @@ export class Buildings {
     if (agl >= SHOW_BELOW_M) return;
 
     const { lon, lat } = this.focus();
+    if (lightsWanted) this.updateLights(lon, lat);
+    if (!this.enabled) return;
     const fx = (lon + 180) / 360 * N;
     const r = lat * Math.PI / 180;
     const fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * N;
@@ -239,13 +253,70 @@ export class Buildings {
       this.load(x, y, k);
     }
     // evict least recently used
-    if (this.tiles.size > MAX_TILES) {
-      const old = [...this.tiles].sort((a, b) => a[1].used - b[1].used).slice(0, this.tiles.size - MAX_TILES);
+    const maxTiles = CACHE.tiles || MAX_TILES_FALLBACK;
+    if (this.tiles.size > maxTiles) {
+      const old = [...this.tiles].sort((a, b) => a[1].used - b[1].used).slice(0, this.tiles.size - maxTiles);
       for (const [k, t] of old) {
         if (t.prim) this.collection.remove(t.prim);
-        if (t.lights) this.lightsCol.remove(t.lights);
         this.tiles.delete(k);
       }
+    }
+  }
+
+  /** Night lights over a wide area: z13 tiles (all streets) near, z12 tiles (main roads) further out. */
+  updateLights(lon, lat) {
+    const now = performance.now();
+    for (const ring of LIGHT_RINGS) {
+      const n = 2 ** ring.z;
+      const fx = (lon + 180) / 360 * n;
+      const r = lat * Math.PI / 180;
+      const fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n;
+      const cx = Math.floor(fx), cy = Math.floor(fy);
+      const want = [];
+      for (let dy = -ring.r; dy <= ring.r; dy++) for (let dx = -ring.r; dx <= ring.r; dx++) {
+        want.push([(cx + dx + n) % n, cy + dy, dx * dx + dy * dy]);
+      }
+      want.sort((a, b) => a[2] - b[2]);
+      for (const [x, y] of want) {
+        const k = `${ring.z}/${x}/${y}`;
+        const t = this.lightTiles.get(k);
+        if (t) { t.used = now; continue; }
+        if (this.lightInflight >= 3) break;
+        this.lightTiles.set(k, { used: now, pc: null });
+        this.loadLights(ring, x, y, k);
+      }
+    }
+    // evict least recently used tiles while over the tile count or the total light budget
+    let total = 0;
+    for (const t of this.lightTiles.values()) total += t.pc ? t.pc.length : 0;
+    if (this.lightTiles.size > MAX_LIGHT_TILES || total > CACHE.lights) {
+      const lru = [...this.lightTiles].sort((a, b) => a[1].used - b[1].used);
+      for (const [k, t] of lru) {
+        if (this.lightTiles.size <= MAX_LIGHT_TILES && total <= CACHE.lights) break;
+        if (now - t.used < 1000) break;                    // never drop what the current view uses
+        total -= t.pc ? t.pc.length : 0;
+        if (t.pc) this.lightsCol.remove(t.pc);
+        this.lightTiles.delete(k);
+      }
+    }
+  }
+
+  async loadLights(ring, x, y, key) {
+    this.lightInflight++;
+    try {
+      const url = this.url.replace('{z}', ring.z).replace('{x}', x).replace('{y}', y);
+      const [res, heights] = await Promise.all([fetch(url), loadTerrainTile(ring.z, x, y)]);
+      if (!res.ok) { if (res.status >= 500) this.lightTiles.delete(key); return; }
+      const d = decodeTile(await gunzipIfNeeded(new Uint8Array(await res.arrayBuffer())));
+      const pc = this.buildLights(x, y, ring, d, heights);
+      const t = this.lightTiles.get(key);
+      if (!t) { pc?.destroy(); return; }
+      if (pc) { t.pc = pc; this.lightsCol.add(pc); }
+    } catch (e) {
+      this.lightTiles.delete(key);
+      console.warn('lights tile', key, e);
+    } finally {
+      this.lightInflight--;
     }
   }
 
@@ -258,11 +329,9 @@ export class Buildings {
       const buf = await gunzipIfNeeded(new Uint8Array(await res.arrayBuffer()));
       const d = decodeTile(buf);
       const prim = this.build(x, y, d.extent, d.building, heights);
-      const lights = this.buildLights(x, y, d, heights);
       const t = this.tiles.get(key);
-      if (!t) { prim?.destroy(); lights?.destroy(); return; }
+      if (!t) { prim?.destroy(); return; }
       if (prim) { t.prim = prim; this.collection.add(prim); }
-      if (lights) { t.lights = lights; this.lightsCol.add(lights); }
     } catch (e) {
       this.tiles.delete(key);              // network hiccup: the next update() tries again
       console.warn('buildings tile', x, y, e);
@@ -272,8 +341,13 @@ export class Buildings {
   }
 
   /** Night lights for one tile, from OSM roads, buildings and airport features. */
-  buildLights(x, y, d, heights) {
+  buildLights(x, y, ring, d, heights) {
     const ext = d.extent;
+    const N = 2 ** ring.z;
+    // outer ring: skip what the inner ring already covers (its tile is loaded or loading)
+    const innerZ = ring.z + 1;
+    const coveredByInner = (px, py) => ring.outer &&
+      this.lightTiles.has(`${innerZ}/${Math.floor((x + px / ext) * 2)}/${Math.floor((y + py / ext) * 2)}`);
     const toLon = px => (x + px / ext) / N * 360 - 180;
     const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
     const ground = (px, py) => {
@@ -288,7 +362,7 @@ export class Buildings {
     const pc = new Cesium.PointPrimitiveCollection();
     let n = 0;
     const add = (px, py, lift, style) => {
-      if (!inside(px, py) || n > 14000) return;
+      if (!inside(px, py) || n > 22000 || coveredByInner(px, py)) return;
       n++;
       pc.add({
         position: Cartesian3.fromDegrees(toLon(px), toLat(py), ground(px, py) + lift),
@@ -317,12 +391,13 @@ export class Buildings {
     for (const f of d.transportation) {
       const sp = ROAD_SPACING[f.props.class];
       if (!sp || !f.lines || f.props.brunnel === 'tunnel') continue;
+      if (ring.outer && !sp.major) continue;
       const style = sp.white ? L_LED : L_SODIUM;
       for (const ln of f.lines) along(ln, sp.m, sp.both ? 9 : 0, 8, style, (ln[0][0] * 0.37) % 1);
       if (sp.both) for (const ln of f.lines) along(ln, sp.m, -9, 8, style, (ln[0][1] * 0.53) % 1);
     }
     // lit windows: most buildings show one or two lights on their roof line (as seen from above)
-    for (const f of d.building) {
+    for (const f of (ring.outer ? [] : d.building)) {
       if (f.props.hide_3d) continue;
       const h = Math.max(3, +f.props.render_height || 8);
       for (const poly of f.polygons) {
@@ -342,8 +417,8 @@ export class Buildings {
       if (f.lines) {
         if (cls === 'runway') for (const ln of f.lines) {
           along(ln, 60, 23, 0.8, L_RWY); along(ln, 60, -23, 0.8, L_RWY); along(ln, 30, 0, 0.6, L_RWY_CL);
-        } else if (cls === 'taxiway') for (const ln of f.lines) along(ln, 30, 0, 0.6, L_TWY);
-      } else if (f.polygons) {
+        } else if (cls === 'taxiway' && !ring.outer) for (const ln of f.lines) along(ln, 30, 0, 0.6, L_TWY);
+      } else if (f.polygons && !ring.outer) {
         for (const poly of f.polygons) {
           if (cls === 'apron') along(poly[0], 90, 0, 22, L_FLOOD);
           else if (cls === 'runway') along(poly[0], 60, 0, 0.8, L_RWY);

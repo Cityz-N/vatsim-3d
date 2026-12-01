@@ -42,7 +42,8 @@ scene.preRender.addEventListener(() => {
 
 // Imagery / terrain detail: sharper in the distance, and keep tiles when panning back and forth.
 scene.globe.maximumScreenSpaceError = 1.33;
-scene.globe.tileCacheSize = 1500;            // default 100: tiles were thrown away while panning
+// default 100: tiles were thrown away while panning. Scaled to device memory (GB, Chromium only).
+scene.globe.tileCacheSize = (navigator.deviceMemory || 4) >= 8 ? 3000 : (navigator.deviceMemory || 4) >= 4 ? 1500 : 500;
 scene.globe.preloadSiblings = true;          // neighbours load before they scroll into view
 scene.globe.loadingDescendantLimit = 40;
 scene.fog.density = 1.0e-4;
@@ -138,7 +139,8 @@ function updateLight() {
   if (nightLayer) {
     // city lights source is ~600 m/pixel: strong from altitude, only a hint near the ground
     nightLayer.show = night > 0.05;
-    nightLayer.alpha = night * 0.6 * Math.max(0.12, Math.min(1, (c.height - 2000) / 80000));
+    // stronger near the ground than before, so towns beyond the street-light rings still glow
+    nightLayer.alpha = night * 0.6 * Math.max(0.35, Math.min(1, (c.height - 2000) / 80000));
     nightLayer.dayAlpha = 1;
     nightLayer.nightAlpha = 1;
   }
