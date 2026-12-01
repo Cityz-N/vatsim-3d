@@ -1,13 +1,13 @@
-import { CONFIG } from './config.js?v=138e9906fd';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=138e9906fd';
-import { enableGeoid } from './geoid.js?v=138e9906fd';
-import { loadManifest } from './models.js?v=138e9906fd';
-import { Traffic } from './traffic.js?v=138e9906fd';
-import { Buildings, setPerf } from './buildings.js?v=138e9906fd';
-import { Effects } from './effects.js?v=138e9906fd';
-import { flyCinematic, cancelFlight } from './fly.js?v=138e9906fd';
-import { Cars } from './cars.js?v=138e9906fd';
-import { warmWorld } from './prefetch.js?v=138e9906fd';
+import { CONFIG } from './config.js?v=2b528389fc';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=2b528389fc';
+import { enableGeoid } from './geoid.js?v=2b528389fc';
+import { loadManifest } from './models.js?v=2b528389fc';
+import { Traffic } from './traffic.js?v=2b528389fc';
+import { Buildings, setPerf } from './buildings.js?v=2b528389fc';
+import { Effects } from './effects.js?v=2b528389fc';
+import { flyCinematic, cancelFlight } from './fly.js?v=2b528389fc';
+import { Cars } from './cars.js?v=2b528389fc';
+import { warmWorld } from './prefetch.js?v=2b528389fc';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -508,9 +508,9 @@ $('t-labels').onclick = () => {
 };
 // ---------------------------------------------------------------- performance modes
 const PERF_VIEW = {
-  low:    { res: 1.0,  sse: 2.2,  cache: 400,  models: 80,  fogSse: 2.0 },
-  medium: { res: 1.25, sse: 1.7,  cache: 1000, models: 150, fogSse: 1.6 },
-  high:   { res: 1.5,  sse: 1.33, cache: (navigator.deviceMemory || 4) >= 8 ? 3000 : 1500, models: 250, fogSse: 1.2 },
+  low:    { res: 1.0,  sse: 2.2,  cache: 400,  models: 80,  fogSse: 2.0, gsse: 24 },
+  medium: { res: 1.25, sse: 1.7,  cache: 1000, models: 150, fogSse: 1.6, gsse: 20 },
+  high:   { res: 1.5,  sse: 1.33, cache: (navigator.deviceMemory || 4) >= 8 ? 3000 : 1500, models: 250, fogSse: 1.2, gsse: 16 },
 };
 function autoPerf() {
   const mobile = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
@@ -526,6 +526,7 @@ function applyPerf(mode, rebuild = true) {
   scene.globe.maximumScreenSpaceError = p.sse;
   scene.globe.tileCacheSize = p.cache;
   scene.fog.screenSpaceErrorFactor = p.fogSse;
+  if (googleTiles) googleTiles.maximumScreenSpaceError = p.gsse;   // Google 3D detail (Cesium default 16)
   traffic.maxModels = p.models;
   traffic.updateNear();
   setPerf(mode);
@@ -879,7 +880,13 @@ function savedView() {
       buildings.setEnabled(!buildings.enabled);
       $('t-bldg').classList.toggle('on', buildings.enabled);
     };
-  } else $('t-bldg').hidden = true;
+  } else {
+    // Google tiles have their own buildings: only street lights and car lights are added on top
+    buildings = new Buildings(viewer, { lightsOnly: true });
+    cars = new Cars(viewer, buildings);
+    $('t-bldg').hidden = true;
+  }
+  applyLight();                              // hand the current night level to the new layers
   await loadManifest();
   traffic.start();
   // a few seconds in (after the first view has loaded): whole-Earth low-detail imagery into the cache

@@ -5,9 +5,10 @@
 //    selection and camera tracking keep working, plus one point in a shared PointPrimitiveCollection;
 //  - only the nearest aircraft (within modelRangeKm, at most MAX_MODELS, plus the selected one) get
 //    model + label graphics attached. The near set is re-evaluated every NEAR_MS.
-import { CONFIG } from './config.js?v=138e9906fd';
-import { resolveModel, typeCode } from './models.js?v=138e9906fd';
-import { geoidHeight } from './geoid.js?v=138e9906fd';
+import { CONFIG } from './config.js?v=2b528389fc';
+import { resolveModel, typeCode } from './models.js?v=2b528389fc';
+import { geoidHeight } from './geoid.js?v=2b528389fc';
+import { groundHeight } from './terrain.js?v=2b528389fc';
 
 const R = 6371008.8;
 const KT = 0.514444;
@@ -224,18 +225,14 @@ export class Traffic {
 
   /** Ground heights (same frame as drawn heights) at points along the predicted path: s.floor = [[lat, lon, h]]. */
   async sampleFloor(s) {
+    // Always from the free Terrarium tiles at z13 (~19 m, one or two small cached tiles per aircraft):
+    // never from Google's tileset (forcing its finest tiles to load worldwide is very slow and costs
+    // the visitor's quota) nor from Cesium World Terrain (quota too).
     const pts = [];
-    for (let sec = 0; sec <= 60; sec += 5) {
-      const [lat, lon] = move(s.lat, s.lon, s.hdg, s.gs * KT * sec);
-      pts.push(Cesium.Cartographic.fromDegrees(lon, lat));
-    }
+    for (let sec = 0; sec <= 60; sec += 5) pts.push(move(s.lat, s.lon, s.hdg, s.gs * KT * sec));
     try {
-      const scene = this.viewer.scene;
-      const got = scene.globe.show
-        ? await Cesium.sampleTerrain(this.viewer.terrainProvider, 12, pts)
-        : await scene.sampleHeightMostDetailed(pts);            // Google 3D tiles
-      s.floor = got.filter(c => Number.isFinite(c.height))
-        .map(c => [CMath.toDegrees(c.latitude), CMath.toDegrees(c.longitude), c.height]);
+      const hs = await Promise.all(pts.map(([lat, lon]) => groundHeight(lon, lat, 13)));
+      s.floor = pts.map(([lat, lon], i) => [lat, lon, hs[i]]).filter(p => Number.isFinite(p[2]));
     } catch { /* keep the previous samples */ }
   }
 

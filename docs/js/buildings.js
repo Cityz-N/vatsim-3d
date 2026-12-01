@@ -1,14 +1,15 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=138e9906fd';
-import { setVectorTilesUrl } from './prefetch.js?v=138e9906fd';
+import { loadTile as loadTerrainTile } from './terrain.js?v=2b528389fc';
+import { setVectorTilesUrl } from './prefetch.js?v=2b528389fc';
 
 const Z = 14;
 const N = 2 ** Z;
 const TILEJSON = 'https://tiles.openfreemap.org/planet';
 const MAX_CONCURRENT = 3;
 const MAX_TILES_FALLBACK = 160;  // cached building tiles (was 40: tiles reloaded when panning back)
+let GROUND_LIFT = 0;            // metres added to light/lane heights (Google 3D mode, see lightsOnly)
 const SHOW_BELOW_M = 30000;      // camera height above ground under which buildings / lights are drawn
 
 // ------------------------------------------------------------ night light styles
@@ -192,9 +193,13 @@ async function gunzipIfNeeded(buf) {
 
 // ------------------------------------------------------------ layer
 export class Buildings {
-  constructor(viewer) {
+  /** lightsOnly: Google 3D mode — its tiles already have buildings, trees and airports, so only the
+   *  night lights and the road lanes for car lights are built (lifted a little onto Google's surface). */
+  constructor(viewer, { lightsOnly = false } = {}) {
     this.viewer = viewer;
-    this.enabled = true;
+    this.lightsOnly = lightsOnly;
+    if (lightsOnly) GROUND_LIFT = 3;
+    this.enabled = !lightsOnly;
     this.tiles = new Map();       // "x/y" -> { prim, state, used }
     this.inflight = 0;
     this.url = null;
@@ -223,7 +228,8 @@ export class Buildings {
   focus() {
     const v = this.viewer, c = v.camera;
     const ray = c.getPickRay(new Cesium.Cartesian2(v.canvas.clientWidth / 2, v.canvas.clientHeight / 2));
-    const hit = ray && v.scene.globe.pick(ray, v.scene);
+    const hit = ray && (v.scene.globe.show ? v.scene.globe.pick(ray, v.scene)
+      : c.pickEllipsoid(new Cesium.Cartesian2(v.canvas.clientWidth / 2, v.canvas.clientHeight / 2)));
     const carto = hit ? Cesium.Cartographic.fromCartesian(hit) : c.positionCartographic;
     return { lon: Cesium.Math.toDegrees(carto.longitude), lat: Cesium.Math.toDegrees(carto.latitude) };
   }
@@ -274,9 +280,9 @@ export class Buildings {
 
   update() {
     const lightsWanted = (this.night || 0) > 0.12;
-    if ((!this.enabled && !lightsWanted) || !this.url || !this.viewer.scene.globe.show) return;
+    if ((!this.enabled && !lightsWanted) || !this.url || (!this.viewer.scene.globe.show && !this.lightsOnly)) return;
     const cam = this.viewer.camera.positionCartographic;
-    const ground = this.viewer.scene.globe.getHeight(cam) || 0;
+    const ground = (this.viewer.scene.globe.show && this.viewer.scene.globe.getHeight(cam)) || 0;
     const agl = cam.height - ground;
     this.inRange = agl < SHOW_BELOW_M;
     this.collection.show = this.enabled && this.inRange;
@@ -449,7 +455,7 @@ export class Buildings {
       if (!heights) return 0;
       const u = Math.min(255, Math.max(0, Math.floor(px / ext * 256)));
       const v = Math.min(255, Math.max(0, Math.floor(py / ext * 256)));
-      return heights[v * 256 + u];
+      return heights[v * 256 + u] + GROUND_LIFT;
     };
     const inside = (px, py) => px >= 0 && py >= 0 && px < ext && py < ext;
     const latC = toLat(ext / 2);
@@ -678,7 +684,7 @@ function buildLanes(x, y, d, heights, z = 14, skip = null) {
     if (!heights) return 0;
     const u = Math.min(255, Math.max(0, Math.floor(px / ext * 256)));
     const v = Math.min(255, Math.max(0, Math.floor(py / ext * 256)));
-    return heights[v * 256 + u];
+    return heights[v * 256 + u] + GROUND_LIFT;    // lift: Google 3D ground sits a little above Terrarium
   };
   const lanes = [];
   for (const f of d.transportation) {

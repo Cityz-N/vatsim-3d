@@ -1,6 +1,6 @@
 // Account-free terrain: AWS Open Data "Terrarium" elevation tiles (Mapzen / Tilezen, public).
 // Heights are metres above mean sea level; aircraft altitudes are MSL too, so both stay consistent.
-import { geoidEnabled, geoidHeight } from './geoid.js?v=138e9906fd';
+import { geoidEnabled, geoidHeight } from './geoid.js?v=2b528389fc';
 
 // Terrarium goes to zoom 15 (~4.8 m at the equator, finer where the source is: US 3-10 m, parts of Europe,
 // NZ...). High performance mode uses 15; the others 14 (~9.5 m, a quarter of the downloads).
@@ -121,13 +121,14 @@ export function createTerrain() {
   });
 }
 
-/** MSL ground height (m) at a point from the deepest terrarium tile, or null if not loaded yet. */
-export async function groundHeight(lon, lat) {
-  const n = 2 ** MAX_Z;
+/** Ground height (m) at a point from a terrarium tile (deepest by default), or null if unavailable.
+ *  MSL, plus the geoid height when the ground is ellipsoid-based (same frame as everything drawn). */
+export async function groundHeight(lon, lat, z = MAX_Z) {
+  const n = 2 ** z;
   const fx = (lon + 180) / 360 * n;
   const r = lat * Math.PI / 180;
   const fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n;
-  const h = await loadTile(MAX_Z, Math.floor(fx), Math.floor(fy));
+  const h = await loadTile(z, Math.floor(fx), Math.floor(fy));
   if (!h) return null;
   const u = Math.min(255, Math.floor((fx % 1) * 256)), v = Math.min(255, Math.floor((fy % 1) * 256));
   return h[v * 256 + u];
