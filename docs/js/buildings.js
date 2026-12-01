@@ -1,7 +1,7 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js';
+import { loadTile as loadTerrainTile } from './terrain.js?v=9aec9f7610';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -88,13 +88,13 @@ function packed(buf) {
   return out;
 }
 
-const WANT_LAYERS = new Set(['building', 'transportation', 'aeroway']);
+const WANT_LAYERS = new Set(['building', 'transportation', 'aeroway', 'landcover', 'park']);
 
 /** -> { extent, building: [...], transportation: [...], aeroway: [...] };
  *  features are { props, polygons: [[outer, hole...], ...] } or { props, lines: [[pt...], ...] } */
 function decodeTile(buf) {
   const tile = new Pbf(buf);
-  const out = { extent: 4096, building: [], transportation: [], aeroway: [] };
+  const out = { extent: 4096, building: [], transportation: [], aeroway: [], landcover: [], park: [] };
   while (tile.p < buf.length) {
     const t = tile.varint();
     if (t >> 3 !== 3 || (t & 7) !== 2) { tile.skip(t & 7); continue; }
@@ -189,6 +189,8 @@ export class Buildings {
     this.inflight = 0;
     this.url = null;
     this.collection = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
+    this.airportCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
+    this.treesCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.lightsCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.lightsCol.show = false;
     this.lightTiles = new Map();  // "z/x/y" -> { pc, used }
@@ -202,6 +204,7 @@ export class Buildings {
   setEnabled(on) {
     this.enabled = on;
     this.collection.show = on;
+    this.treesCol.show = on;
   }
 
   /** Ground point the camera looks at (screen centre), or under the camera. */
@@ -217,6 +220,28 @@ export class Buildings {
   setNight(n) {
     this.night = n;
     this.lightsCol.show = n > 0.12 && this.inRange;
+    // airport paint is drawn unlit: dim it by hand when the night level changes noticeably
+    const level = Math.round(n * 10) / 10;
+    if (level !== this._apLevel) {
+      this._apLevel = level;
+      for (const t of this.tiles.values()) if (t.airport) this.dimAirport(t);
+    }
+  }
+
+  /** Apply the night dimming to a tile's airport markings (once its primitives are ready). */
+  dimAirport(t) {
+    const k = 1 - 0.8 * (this._apLevel || 0);
+    let all = true;
+    for (const a of t.airport) {
+      if (!a.prim.ready) { all = false; continue; }
+      if (a.level === k) continue;
+      a.level = k;
+      for (const { id, base } of a.list) {
+        const attr = a.prim.getGeometryInstanceAttributes(id);
+        if (attr) attr.color = ColorGeometryInstanceAttribute.toValue(new Color(base.red * k, base.green * k, base.blue * k, 1));
+      }
+    }
+    t.apPending = !all;                    // update() retries until every primitive is ready
   }
 
   update() {
@@ -227,6 +252,9 @@ export class Buildings {
     const agl = cam.height - ground;
     this.inRange = agl < SHOW_BELOW_M;
     this.collection.show = this.enabled && this.inRange;
+    this.treesCol.show = this.enabled && this.inRange;
+    this.airportCol.show = this.inRange;
+    for (const t of this.tiles.values()) if (t.apPending) this.dimAirport(t);
     this.lightsCol.show = lightsWanted && this.inRange;
     if (agl >= SHOW_BELOW_M) return;
 
@@ -258,6 +286,8 @@ export class Buildings {
       const old = [...this.tiles].sort((a, b) => a[1].used - b[1].used).slice(0, this.tiles.size - maxTiles);
       for (const [k, t] of old) {
         if (t.prim) this.collection.remove(t.prim);
+        if (t.trees) this.treesCol.remove(t.trees);
+        if (t.airport) for (const a of t.airport) this.airportCol.remove(a.prim);
         this.tiles.delete(k);
       }
     }
@@ -329,9 +359,17 @@ export class Buildings {
       const buf = await gunzipIfNeeded(new Uint8Array(await res.arrayBuffer()));
       const d = decodeTile(buf);
       const prim = this.build(x, y, d.extent, d.building, heights);
+      const trees = buildTrees(x, y, d, heights);
+      const airport = d.aeroway.length ? buildAirport(x, y, d) : null;
       const t = this.tiles.get(key);
-      if (!t) { prim?.destroy(); return; }
+      if (!t) { prim?.destroy(); trees?.destroy(); airport?.forEach(a => a.prim.destroy()); return; }
       if (prim) { t.prim = prim; this.collection.add(prim); }
+      if (trees) { t.trees = trees; this.treesCol.add(trees); }
+      if (airport) {
+        t.airport = airport;
+        for (const a of airport) this.airportCol.add(a.prim);
+        t.apPending = true;
+      }
     } catch (e) {
       this.tiles.delete(key);              // network hiccup: the next update() tries again
       console.warn('buildings tile', x, y, e);
@@ -447,6 +485,24 @@ export class Buildings {
       pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); st.push(s, t); col.push(c[0], c[1], c[2], c[3]);
       return nv++;
     };
+    // regional look for this tile (palettes, how common pitched roofs are)
+    const style = regionStyle(toLat(extent / 2), toLon(extent / 2));
+    const mpp = 40075016.7 * Math.cos(toLat(extent / 2) * Math.PI / 180) / N / extent;   // metres per tile unit
+    const P = (px, py, z) => Cartesian3.fromDegrees(toLon(px), toLat(py), z);
+    const faceNormal = (a, b, c) => Cartesian3.normalize(
+      Cartesian3.cross(Cartesian3.subtract(b, a, new Cartesian3()), Cartesian3.subtract(c, a, new Cartesian3()), new Cartesian3()), new Cartesian3());
+    // a triangle / quad with a flat normal, flipped to face `away` from point `from` (or upwards)
+    const face = (pts, colour, s, t, from, upward) => {
+      let n = faceNormal(pts[0], pts[1], pts[2]);
+      const ref = upward ? Cartesian3.normalize(pts[0], new Cartesian3())
+        : Cartesian3.subtract(pts[0], from, new Cartesian3());
+      if (Cartesian3.dot(n, ref) < 0) n = Cartesian3.negate(n, n);
+      const first = nv;
+      pts.forEach((p, k) => vert(p, n, s[k] ?? s[0], t[k] ?? t[0], colour));
+      idx.push(first, first + 1, first + 2);
+      if (pts.length === 4) idx.push(first, first + 2, first + 3);
+    };
+
     for (const f of features) {
       if (f.props.hide_3d) continue;                       // outline of a building drawn by its parts
       const h = Math.max(3, +f.props.render_height || 8);
@@ -459,9 +515,18 @@ export class Buildings {
         sx /= outer.length; sy /= outer.length;
         if (sx < 0 || sy < 0 || sx >= extent || sy >= extent) continue;   // each building in one tile only
         const base = ground(sx, sy) - 1.5;
-        const z0 = base + minH, z1 = base + h + 1.5;
-        const seed = Math.floor(Math.abs(Math.sin(sx * 12.9898 + sy * 78.233) * 43758.5453) % 1 * 255);
-        const [wall, roof] = buildingColours(f.props, h, seed);
+        const seedF = Math.abs(Math.sin(sx * 12.9898 + sy * 78.233) * 43758.5453) % 1;
+        const seed = Math.floor(seedF * 255);
+        const area = Math.abs(ringArea(outer)) * mpp * mpp;
+        // pitched roof: small, single-ring buildings, as often as the region has them
+        const pitched = poly.length === 1 && h <= 14 && minH === 0 && area > 25 && area < 900 &&
+                        ((seedF * 7.31) % 1) < style.pitched;
+        const box = pitched ? orientedBox(outer) : null;
+        const shortM = box ? box.short * mpp : 0;
+        const ridge = pitched ? Math.min(5, Math.max(1.6, shortM * 0.32)) : 0;
+        const eave = pitched ? Math.max(minH + 2.4, h + 1.5 - ridge) : h + 1.5;
+        const z0 = base + minH, z1 = base + eave;
+        const [wall, roof] = buildingColours(f.props, h, seed, style, pitched);
         const centre = Cartesian3.fromDegrees(toLon(sx), toLat(sy), z0);
         // walls, ring by ring (holes = courtyards face inwards)
         poly.forEach((ring, ri) => {
@@ -469,8 +534,7 @@ export class Buildings {
           for (let i = 0; i < ring.length; i++) {
             const a = ring[i], b = ring[(i + 1) % ring.length];
             if (a[0] === b[0] && a[1] === b[1]) continue;
-            const A0 = Cartesian3.fromDegrees(toLon(a[0]), toLat(a[1]), z0), A1 = Cartesian3.fromDegrees(toLon(a[0]), toLat(a[1]), z1);
-            const B0 = Cartesian3.fromDegrees(toLon(b[0]), toLat(b[1]), z0), B1 = Cartesian3.fromDegrees(toLon(b[0]), toLat(b[1]), z1);
+            const A0 = P(a[0], a[1], z0), A1 = P(a[0], a[1], z1), B0 = P(b[0], b[1], z0), B1 = P(b[0], b[1], z1);
             const len = Cartesian3.distance(A0, B0);
             Cartesian3.subtract(B0, A0, e);
             Cartesian3.normalize(A0, up);
@@ -480,21 +544,41 @@ export class Buildings {
             const out = Cartesian3.dot(nrm, scratch) > 0;
             if (out === (ri > 0)) Cartesian3.negate(nrm, nrm);
             const i0 = vert(A0, nrm, s, minH, wall), i1 = vert(B0, nrm, s + len, minH, wall);
-            const i2 = vert(B1, nrm, s + len, h + 1.5, wall), i3 = vert(A1, nrm, s, h + 1.5, wall);
+            const i2 = vert(B1, nrm, s + len, eave, wall), i3 = vert(A1, nrm, s, eave, wall);
             idx.push(i0, i1, i2, i0, i2, i3);
             s += len;
           }
         });
-        // roof: flat top, triangulated in tile coordinates (st = -1 marks roof for the shader)
-        const flat = [], holes = [];
-        poly.forEach((ring, ri) => { if (ri) holes.push(flat.length); for (const p of ring) flat.push(new Cesium.Cartesian2(p[0], p[1])); });
-        let tris;
-        try { tris = Cesium.PolygonPipeline.triangulate(flat, holes); } catch { tris = null; }
-        if (!tris || !tris.length) continue;
-        Cartesian3.normalize(centre, up);
-        const first = nv;
-        for (const p of flat) vert(Cartesian3.fromDegrees(toLon(p.x), toLat(p.y), z1), up, -1, -1, roof);
-        for (const t of tris) idx.push(first + t);
+        const zr = z1 + ridge;
+        if (pitched && box.fill > 0.78) {
+          // gable roof along the long axis of the footprint's oriented box
+          const [c0, c1, c2, c3] = box.corners;                    // c0→c1 and c3→c2 are the long sides
+          const m03 = [(c0[0] + c3[0]) / 2, (c0[1] + c3[1]) / 2], m12 = [(c1[0] + c2[0]) / 2, (c1[1] + c2[1]) / 2];
+          const E = c => P(c[0], c[1], z1), R0 = P(m03[0], m03[1], zr), R1 = P(m12[0], m12[1], zr);
+          face([E(c0), E(c1), R1, R0], roof, [-1], [-1], null, true);
+          face([E(c2), E(c3), R0, R1], roof, [-1], [-1], null, true);
+          face([E(c1), E(c2), R1], wall, [0], [-2], centre, false);      // gable ends: plain wall
+          face([E(c3), E(c0), R0], wall, [0], [-2], centre, false);
+        } else if (pitched) {
+          // irregular footprint: hipped "pyramid" roof up to a point over the centre
+          const apex = P(sx, sy, z1 + Math.min(ridge, 3));
+          for (let i = 0; i < outer.length; i++) {
+            const a = outer[i], b = outer[(i + 1) % outer.length];
+            if (a[0] === b[0] && a[1] === b[1]) continue;
+            face([P(a[0], a[1], z1), P(b[0], b[1], z1), apex], roof, [-1], [-1], null, true);
+          }
+        } else {
+          // flat roof, triangulated in tile coordinates (st = -1 marks roof for the shader)
+          const flat = [], holes = [];
+          poly.forEach((ring, ri) => { if (ri) holes.push(flat.length); for (const p of ring) flat.push(new Cesium.Cartesian2(p[0], p[1])); });
+          let tris;
+          try { tris = Cesium.PolygonPipeline.triangulate(flat, holes); } catch { tris = null; }
+          if (!tris || !tris.length) continue;
+          Cartesian3.normalize(centre, up);
+          const first = nv;
+          for (const p of flat) vert(P(p.x, p.y, z1), up, -1, -1, roof);
+          for (const t of tris) idx.push(first + t);
+        }
       }
     }
     if (!nv) return null;
@@ -522,22 +606,374 @@ export class Buildings {
 }
 
 // ------------------------------------------------------------ building look
-/** Wall + roof colours (RGBA bytes; wall alpha carries a per-building random seed for the shader). */
-function buildingColours(props, h, seed) {
+// ------------------------------------------------------------ airport ground markings
+const AP = {
+  apron:    Cesium.Color.fromCssColorString('#9c9d9b'),
+  taxiway:  Cesium.Color.fromCssColorString('#4a4c4e'),
+  runway:   Cesium.Color.fromCssColorString('#36383a'),
+  white:    Cesium.Color.fromCssColorString('#f2f2ee'),
+  yellow:   Cesium.Color.fromCssColorString('#e8b423'),
+};
+
+/**
+ * Airport surfaces + markings for one z14 tile, draped on the terrain (GroundPrimitives, drawn in order:
+ * aprons, taxiways, runways, taxiway lines, runway markings). Returns { prims, instances } or null.
+ */
+function buildAirport(x, y, d) {
+  const ext = d.extent;
+  const toLon = px => (x + px / ext) / N * 360 - 180;
+  const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
+  const layers = { apron: [], twySurf: [], rwySurf: [], twyLine: [], rwyMark: [] };
+  let id = 0;
+  // a straight strip from local metres (a → b) of width w, as a corridor on the ground
+  const strip = (frame, a, b, w, color, layer) => {
+    const p0 = frame.toLL(a[0], a[1]), p1 = frame.toLL(b[0], b[1]);
+    layers[layer].push(new GeometryInstance({
+      id: `ap${id++}`,
+      geometry: new Cesium.CorridorGeometry({ positions: Cartesian3.fromDegreesArray([p0[0], p0[1], p1[0], p1[1]]), width: w,
+        cornerType: Cesium.CornerType.MITERED, vertexFormat: PerInstanceColorAppearance.FLAT_VERTEX_FORMAT }),
+      attributes: { color: ColorGeometryInstanceAttribute.fromColor(color) },
+    }));
+    layers[layer].at(-1).baseColor = color;
+  };
+  // local metre frame along a line from its first point
+  const frameOf = (lon0, lat0) => {
+    const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
+    return { toM: (lon, lat) => [(lon - lon0) * kx, (lat - lat0) * ky], toLL: (ex, ny) => [lon0 + ex / kx, lat0 + ny / ky] };
+  };
+
+  for (const f of d.aeroway) {
+    const cls = f.props.class;
+    if (f.polygons && cls === 'apron') {
+      for (const poly of f.polygons) {
+        const ring = poly[0].map(p => Cartesian3.fromDegrees(toLon(p[0]), toLat(p[1])));
+        layers.apron.push(new GeometryInstance({
+          id: `ap${id++}`,
+          geometry: new PolygonGeometry({ polygonHierarchy: new PolygonHierarchy(ring), vertexFormat: PerInstanceColorAppearance.FLAT_VERTEX_FORMAT }),
+          attributes: { color: ColorGeometryInstanceAttribute.fromColor(AP.apron) },
+        }));
+        layers.apron.at(-1).baseColor = AP.apron;
+      }
+    }
+    if (!f.lines) continue;
+    for (const ln of f.lines) {
+      if (ln.length < 2) continue;
+      const ll = ln.map(p => [toLon(p[0]), toLat(p[1])]);
+      const fr = frameOf(ll[0][0], ll[0][1]);
+      const pts = ll.map(p => fr.toM(p[0], p[1]));
+      if (cls === 'taxiway') {
+        for (let i = 1; i < pts.length; i++) {
+          strip(fr, pts[i - 1], pts[i], 23, AP.taxiway, 'twySurf');
+          strip(fr, pts[i - 1], pts[i], 0.9, AP.yellow, 'twyLine');
+        }
+      } else if (cls === 'runway') {
+        // runways: treat as one straight line from first to last point
+        const a = pts[0], b = pts[pts.length - 1];
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (L < 300) continue;
+        const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, nx = -uy, ny = ux;   // along / across
+        const at = (s, o) => [a[0] + ux * s + nx * o, a[1] + uy * s + ny * o];
+        const W = 45;
+        strip(fr, at(-10, 0), at(L + 10, 0), W + 2, AP.runway, 'rwySurf');
+        // side stripes
+        strip(fr, at(0, W / 2 - 1), at(L, W / 2 - 1), 0.9, AP.white, 'rwyMark');
+        strip(fr, at(0, -W / 2 + 1), at(L, -W / 2 + 1), 0.9, AP.white, 'rwyMark');
+        // both ends: threshold piano keys, aiming point, touchdown zone bars
+        for (const end of [0, 1]) {
+          const S = s => end ? L - s : s;                       // distance from this threshold
+          const seg = (s0, s1, o, w) => strip(fr, at(S(s0), o), at(S(s1), o), w, AP.white, 'rwyMark');
+          for (let k = 0; k < 6; k++) { const o = 2.7 + k * 3.4; seg(6, 36, o, 1.8); seg(6, 36, -o, 1.8); }
+          if (L > 1500) { seg(400, 450, 9.5, 9); seg(400, 450, -9.5, 9); }
+          const tdz = [[150, 3], [300, 3], [600, 2], [750, 2], [900, 1], [1050, 1]];
+          for (const [s, nbars] of tdz) {
+            if (s > L / 2 - 120) break;
+            for (let k = 0; k < nbars; k++) { const o = 4 + k * 2.6; seg(s, s + 22.5, o, 1.8); seg(s, s + 22.5, -o, 1.8); }
+          }
+        }
+        // dashed centreline
+        for (let s = 60; s + 30 < L - 60; s += 50) strip(fr, at(s, 0), at(s + 30, 0), 0.9, AP.white, 'rwyMark');
+      }
+    }
+  }
+  const order = ['apron', 'twySurf', 'rwySurf', 'twyLine', 'rwyMark'];
+  const prims = [];
+  for (const k of order) {
+    if (!layers[k].length) continue;
+    const list = layers[k].map(g => ({ id: g.id, base: g.baseColor }));
+    prims.push({ list, prim: new Cesium.GroundPrimitive({
+      geometryInstances: layers[k],
+      appearance: new PerInstanceColorAppearance({ flat: true, translucent: false }),
+      classificationType: Cesium.ClassificationType.TERRAIN,
+      asynchronous: true, allowPicking: false, releaseGeometryInstances: true,
+    }) });
+  }
+  return prims.length ? prims : null;
+}
+
+// ------------------------------------------------------------ trees
+const TREES_PER_TILE = CACHE.lights >= 600000 ? 4500 : CACHE.lights >= 300000 ? 2800 : 1200;
+
+/** Point in polygon (rings: outer + holes), even-odd rule. */
+function insidePoly(px, py, poly) {
+  let inside = false;
+  for (const r of poly) {
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const [xi, yi] = r[i], [xj, yj] = r[j];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Season colours for broadleaf crowns at a latitude and date; null = bare (winter). */
+function seasonLook(lat, date = new Date()) {
+  const doy = Math.floor((date - new Date(date.getFullYear(), 0, 0)) / 86400000);
+  const tropic = Math.abs(lat) < 23;
+  // shift the calendar half a year in the southern hemisphere
+  const d = lat < 0 ? (doy + 182) % 365 : doy;
+  const cold = Math.abs(lat) > 42;
+  if (tropic) return { leaf: [[72, 118, 52], [58, 104, 46], [84, 128, 58]], snow: 0 };
+  if (d < 75 || d >= 340) return { leaf: null, snow: cold ? 0.35 : 0 };                         // winter
+  if (d < 110) return { leaf: [[156, 190, 104], [138, 178, 92], [176, 196, 120]], snow: 0 };      // early spring
+  if (d < 150) return { leaf: [[112, 162, 72], [96, 150, 64], [128, 170, 80]], snow: 0 };         // spring
+  if (d < 250) return { leaf: [[74, 116, 48], [62, 104, 44], [86, 124, 54]], snow: 0 };           // summer
+  if (d < 300) return { leaf: [[200, 120, 44], [214, 168, 56], [170, 68, 40], [120, 132, 50]], snow: 0 }; // autumn
+  return { leaf: [[150, 104, 64], [128, 92, 60], [168, 120, 60]], snow: 0, bareShare: 0.45 };       // late autumn: half bare
+}
+
+/** Low-poly trees scattered in OSM woods, forests and parks of one z14 tile, as a single mesh. */
+function buildTrees(x, y, d, heights) {
+  const ext = d.extent;
+  const toLon = px => (x + px / ext) / N * 360 - 180;
+  const toLat = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / N))) * 180 / Math.PI;
+  const latC = toLat(ext / 2);
+  const mpp = 40075016.7 * Math.cos(latC * Math.PI / 180) / N / ext;
+  const ground = (px, py) => {
+    if (!heights) return 0;
+    const u = Math.min(255, Math.max(0, Math.floor(px / ext * 256)));
+    const v = Math.min(255, Math.max(0, Math.floor(py / ext * 256)));
+    return heights[v * 256 + u];
+  };
+  // areas with trees: woods/forests dense, parks sparse
+  const areas = [];
+  for (const f of d.landcover) if (f.polygons && f.props.class === 'wood') for (const p of f.polygons) areas.push({ p, spacing: 13, keep: 1 });
+  for (const f of d.park) if (f.polygons) for (const p of f.polygons) areas.push({ p, spacing: 22, keep: 0.45 });
+  if (!areas.length) return null;
+
+  const season = seasonLook(latC);
+  const conifShare = Math.abs(latC) > 56 ? 0.8 : Math.abs(latC) > 42 ? 0.4 : Math.abs(latC) > 23 ? 0.25 : 0.03;
+  const pos = [], nor = [], st = [], col = [], idx = [];
+  let nv = 0, count = 0;
+  const vert = (p, n, c) => { pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); st.push(-1, -1); col.push(c[0], c[1], c[2], 128); return nv++; };
+  const tri = (a, b, c, colour, outFrom) => {
+    let n = Cartesian3.normalize(Cartesian3.cross(Cartesian3.subtract(b, a, new Cartesian3()), Cartesian3.subtract(c, a, new Cartesian3()), new Cartesian3()), new Cartesian3());
+    if (Cartesian3.dot(n, Cartesian3.subtract(a, outFrom, new Cartesian3())) < 0) Cartesian3.negate(n, n);
+    idx.push(vert(a, n, colour), vert(b, n, colour), vert(c, n, colour));
+  };
+  const SIDES = 6;
+  // tree at tile point (px, py): local east/north/up frame from the ground position
+  const tree = (px, py, rnd, conifer) => {
+    const gz = ground(px, py);
+    const basePos = Cartesian3.fromDegrees(toLon(px), toLat(py), gz - 0.5);
+    const enu = Cesium.Transforms.eastNorthUpToFixedFrame(basePos);
+    const L = (ex, ny, uz) => Cesium.Matrix4.multiplyByPoint(enu, new Cartesian3(ex, ny, uz), new Cartesian3());
+    const h = conifer ? 11 + rnd * 11 : 8 + rnd * 9;
+    const crownR = conifer ? h * 0.24 : h * 0.36;
+    const trunkTop = conifer ? h * 0.14 : h * 0.28;
+    const centre = L(0, 0, h * 0.55);
+    // trunk: 3-sided prism
+    const tr = 0.25 + h * 0.012, trunkC = [92, 72, 52];
+    for (let k = 0; k < 3; k++) {
+      const a0 = (k / 3) * Math.PI * 2, a1 = ((k + 1) / 3) * Math.PI * 2;
+      const b0 = L(Math.cos(a0) * tr, Math.sin(a0) * tr, 0), b1 = L(Math.cos(a1) * tr, Math.sin(a1) * tr, 0);
+      const t0 = L(Math.cos(a0) * tr, Math.sin(a0) * tr, trunkTop + 0.5), t1 = L(Math.cos(a1) * tr, Math.sin(a1) * tr, trunkTop + 0.5);
+      tri(b0, b1, t1, trunkC, basePos); tri(b0, t1, t0, trunkC, basePos);
+    }
+    let crown;
+    const vary = 0.86 + ((rnd * 13.7) % 1) * 0.28;              // per-tree brightness variation
+    if (conifer) {
+      const g = [34 + rnd * 14, 64 + rnd * 18, 40 + rnd * 10];
+      crown = (season.snow ? g.map(v => v + (235 - v) * season.snow) : g).map(v => Math.min(255, v * vary));
+    } else if (season.leaf && !(season.bareShare && ((rnd * 5.3) % 1) < season.bareShare)) {
+      crown = season.leaf[Math.floor(rnd * 97) % season.leaf.length].map(v => Math.min(255, v * vary));
+    } else {
+      crown = null;                                             // bare in winter: trunk + a few twigs
+    }
+    const rot = rnd * Math.PI;
+    // smooth-shaded crown pieces: each vertex normal points away from `c` (rounder look than flat facets)
+    const smoothTri = (a, b, c3, colour, from) => {
+      const nrmOf = p => Cartesian3.normalize(Cartesian3.subtract(p, from, new Cartesian3()), new Cartesian3());
+      idx.push(vert(a, nrmOf(a), colour), vert(b, nrmOf(b), colour), vert(c3, nrmOf(c3), colour));
+    };
+    const ringAt = (z, r) => { const out = []; for (let k = 0; k < SIDES; k++) { const a = rot + k / SIDES * Math.PI * 2; out.push(L(Math.cos(a) * r, Math.sin(a) * r, z)); } return out; };
+    const band = (lo, hi, colour, from) => { for (let k = 0; k < SIDES; k++) { const k1 = (k + 1) % SIDES; smoothTri(lo[k], lo[k1], hi[k1], colour, from); smoothTri(lo[k], hi[k1], hi[k], colour, from); } };
+    const fan = (ring, apex, colour, from) => { for (let k = 0; k < SIDES; k++) smoothTri(ring[k], ring[(k + 1) % SIDES], apex, colour, from); };
+    if (conifer) {
+      // two stacked cones: a fuller lower tier and a narrow top
+      const c1 = L(0, 0, trunkTop - h * 0.3), c2 = L(0, 0, h * 0.35);
+      fan(ringAt(trunkTop, crownR), L(0, 0, h * 0.78), crown, c1);
+      fan(ringAt(h * 0.48, crownR * 0.68), L(0, 0, h), crown.map(v => Math.min(255, v * 1.08)), c2);
+    } else if (crown) {
+      // rounded crown: three rings between a low and a high point
+      const span = h - trunkTop;
+      const r1 = ringAt(trunkTop + span * 0.15, crownR * 0.72), r2 = ringAt(trunkTop + span * 0.48, crownR), r3 = ringAt(trunkTop + span * 0.82, crownR * 0.62);
+      const shade = crown.map(v => v * 0.8);
+      fan(r1, L(0, 0, trunkTop), shade, centre);
+      band(r1, r2, crown.map(v => v * 0.92), centre);
+      band(r2, r3, crown, centre);
+      fan(r3, L(0, 0, h), crown.map(v => Math.min(255, v * 1.06)), centre);
+    } else {
+      // winter broadleaf: thin grey-brown bare crown
+      const top = L(0, 0, h * 0.95), ring = [], twig = [118, 104, 90];
+      for (let k = 0; k < 4; k++) { const a = rot + k / 4 * Math.PI * 2; ring.push(L(Math.cos(a) * crownR * 0.7, Math.sin(a) * crownR * 0.7, h * 0.55)); }
+      for (let k = 0; k < 4; k++) tri(ring[k], ring[(k + 1) % 4], top, twig, centre);
+    }
+    count++;
+  };
+
+  for (const { p, spacing, keep } of areas) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const [px, py] of p[0]) { minX = Math.min(minX, px); minY = Math.min(minY, py); maxX = Math.max(maxX, px); maxY = Math.max(maxY, py); }
+    minX = Math.max(0, minX); minY = Math.max(0, minY); maxX = Math.min(ext, maxX); maxY = Math.min(ext, maxY);
+    const step = spacing / mpp;
+    for (let gy = minY; gy < maxY; gy += step) {
+      for (let gx = minX; gx < maxX; gx += step) {
+        if (count >= TREES_PER_TILE) break;
+        const r1 = Math.abs(Math.sin(gx * 12.9898 + gy * 78.233) * 43758.5453) % 1;
+        const r2 = Math.abs(Math.sin(gx * 39.3468 + gy * 11.135) * 24634.6345) % 1;
+        if (r1 > keep) continue;
+        const px = gx + (r1 - 0.5) * step * 0.8, py = gy + (r2 - 0.5) * step * 0.8;
+        if (px < 0 || py < 0 || px >= ext || py >= ext || !insidePoly(px, py, p)) continue;
+        const conifer = ((r1 * 7.77 + r2) % 1) < conifShare + (ground(px, py) > 1400 ? 0.4 : 0);
+        tree(px, py, r2, conifer);
+      }
+    }
+  }
+  if (!nv) return null;
+  const positions = new Float64Array(pos);
+  const geometry = new Cesium.Geometry({
+    attributes: {
+      position: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: positions }),
+      normal: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: new Float32Array(nor) }),
+      st: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 2, values: new Float32Array(st) }),
+      color: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.UNSIGNED_BYTE, componentsPerAttribute: 4, normalize: true, values: new Uint8Array(col) }),
+    },
+    indices: nv > 65535 ? new Uint32Array(idx) : new Uint16Array(idx),
+    primitiveType: Cesium.PrimitiveType.TRIANGLES,
+    boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+  });
+  return new Primitive({
+    geometryInstances: new GeometryInstance({ geometry }),
+    appearance: buildingAppearance(),
+    asynchronous: false, compressVertices: false, allowPicking: false, releaseGeometryInstances: true,
+  });
+}
+
+/** Signed area of a ring (tile units²). */
+function ringArea(r) {
+  let a = 0;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[i][1] + r[j][1]);
+  return a / 2;
+}
+
+/** Minimum-area oriented box of a ring (tests each edge direction). corners: c0→c1 = long side. */
+function orientedBox(ring) {
+  let best = null;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    if (len < 1e-6) continue;
+    const ux = dx / len, uy = dy / len;                         // edge axis and its normal
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const p of ring) {
+      const u = p[0] * ux + p[1] * uy, v = -p[0] * uy + p[1] * ux;
+      minU = Math.min(minU, u); maxU = Math.max(maxU, u); minV = Math.min(minV, v); maxV = Math.max(maxV, v);
+    }
+    const area = (maxU - minU) * (maxV - minV);
+    if (!best || area < best.area) best = { area, ux, uy, minU, maxU, minV, maxV };
+  }
+  if (!best) return { corners: [ring[0], ring[0], ring[0], ring[0]], short: 0, fill: 0 };
+  const { ux, uy, minU, maxU, minV, maxV } = best;
+  const at = (u, v) => [u * ux - v * uy, u * uy + v * ux];
+  let corners = [at(minU, minV), at(maxU, minV), at(maxU, maxV), at(minU, maxV)];
+  const lu = maxU - minU, lv = maxV - minV;
+  if (lv > lu) corners = [corners[1], corners[2], corners[3], corners[0]];   // make c0→c1 the long side
+  return { corners, short: Math.min(lu, lv), fill: Math.abs(ringArea(ring)) / Math.max(1e-9, best.area) };
+}
+
+// ------------------------------------------------------------ regional building styles
+// wall palettes by building size, roof palettes (pitched / flat), and how common pitched roofs are.
+const RGB = s => s.split(' ').map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)));
+const STYLES = {
+  // Scandinavia / Baltics: painted wood (white, ochre, falu red), dark roofs
+  nordic: { pitched: 0.92, house: RGB('#efe9dc #e6c98e #9c3b2c #d8d2c4 #c9b48a'), mid: RGB('#e3ddd0 #d6cfc0 #cfc6b2'),
+            tall: RGB('#d6dbe0 #c8d0d8'), roofP: RGB('#3b3d40 #4a4c4f #5a3a32'), roofF: RGB('#6f7378 #5f6368') },
+  // NW / central Europe: brick, render, slate and red-brown tiles
+  europeN: { pitched: 0.9, house: RGB('#e9e1d2 #c99a7a #b77e62 #ded4c2 #d6c3a6'), mid: RGB('#e6ded0 #d8cfbf #cdb79c #e2dccf'),
+             tall: RGB('#d5dbe2 #c9d1da #e0e0dc'), roofP: RGB('#8e4a3a #6e3b30 #4a4d52 #5b5e63'), roofF: RGB('#7b7f85 #6a6e74') },
+  // Mediterranean: cream/ochre render, terracotta
+  europeS: { pitched: 0.75, house: RGB('#f1e6cf #ead2a6 #e6c08f #f4efe4 #e2b98a'), mid: RGB('#efe4cc #e8d6b4 #f2ece0'),
+             tall: RGB('#dfe3e6 #d3dade'), roofP: RGB('#b8613f #a9553a #c06d48'), roofF: RGB('#9a948a #8c877f') },
+  // Russia / eastern Europe: panel blocks, green/red metal roofs on houses
+  east: { pitched: 0.6, house: RGB('#e2ddd0 #cfc5b0 #b7a58a #d9d4c8'), mid: RGB('#d8d6d0 #cac8c2 #e0ded8'),
+          tall: RGB('#d6d8da #c4c8cc'), roofP: RGB('#4f6b4a #7a3a32 #5a5f66'), roofF: RGB('#6c7076 #5d6166') },
+  // North America: siding (white, beige, grey, blue-grey), dark shingles; concrete/glass downtown
+  namerica: { pitched: 0.9, house: RGB('#f0ede6 #e3dccd #c9ccd0 #b8c4cf #d9cbb3'), mid: RGB('#d9d4ca #c9c3b7 #b9a68f'),
+              tall: RGB('#c7d2dc #b8c6d4 #d9dde0'), roofP: RGB('#4b4b4d #5e5a55 #6b5f53 #3f4246'), roofF: RGB('#8a8d90 #7a7d80') },
+  // Latin America: bright render, terracotta and corrugated metal
+  latam: { pitched: 0.45, house: RGB('#f2e2b6 #e9b8a0 #b9d6c8 #f4f0e6 #e7c9d6'), mid: RGB('#ece4d2 #e1d6bf'),
+           tall: RGB('#d8dde2 #cfd6dc'), roofP: RGB('#b5603e #9b8f86 #a85a3c'), roofF: RGB('#8f8c86 #a09a90') },
+  // Middle East / North Africa: sand, stone and white, flat roofs
+  mena: { pitched: 0.04, house: RGB('#e8d9b8 #efe6d2 #dccaa2 #f4f0e6'), mid: RGB('#e6d8bc #eee6d4 #d9c8a6'),
+          tall: RGB('#d9dde0 #c9d3da #e8e2d4'), roofP: RGB('#b07a55'), roofF: RGB('#d9ccb0 #cfc2a6 #e2d8c2') },
+  // Sub-Saharan Africa: earth tones, metal roofs
+  africa: { pitched: 0.5, house: RGB('#dcc6a2 #cfb08a #e8dcc4 #c99c74'), mid: RGB('#e2d6c0 #d6c8ae'),
+            tall: RGB('#d6dade #c8ced4'), roofP: RGB('#8d8f92 #8a5a3e #707478'), roofF: RGB('#9b968c #8a857c') },
+  // South Asia: pastel concrete, flat roofs
+  sasia: { pitched: 0.12, house: RGB('#efe2c8 #e6d0d6 #d6e2d0 #f2ece2 #e8d2b2'), mid: RGB('#e4dccd #d9cfbd'),
+           tall: RGB('#d8dcdf #cdd4d9'), roofP: RGB('#a35a3c'), roofF: RGB('#a8a296 #9b958a') },
+  // East Asia: grey/white, blue-grey and dark roofs, many towers
+  easia: { pitched: 0.4, house: RGB('#e6e4de #d8d6d0 #cfcac0 #eeeae2'), mid: RGB('#dcdcd8 #e4e2dc #cfd1d0'),
+           tall: RGB('#cdd6de #bfcad4 #dfe3e6'), roofP: RGB('#4f5d6e #3f4650 #5a6b5a'), roofF: RGB('#8a8e93 #7b8085') },
+  // Southeast Asia: white/pastel, red/orange metal roofs
+  seasia: { pitched: 0.6, house: RGB('#f2efe6 #efe0c6 #d8e6dc #f0dcd0'), mid: RGB('#ebe6da #e0dacd'),
+            tall: RGB('#d6dde2 #c9d3da'), roofP: RGB('#b4523c #c4683e #8a8e92'), roofF: RGB('#9c978d #8e8a82') },
+  // Australia / NZ: brick and render, Colorbond / terracotta roofs
+  oceania: { pitched: 0.88, house: RGB('#e9dfcc #c98f6c #ddd3c0 #f0ece2 #b9a48a'), mid: RGB('#e2dacb #d6cdbb'),
+             tall: RGB('#cfd8df #c2ccd5'), roofP: RGB('#53575c #6b6f73 #a85c3e #3e4247'), roofF: RGB('#8b8e91 #7c7f82') },
+};
+
+/** Rough region from position (good enough for a look-and-feel palette). */
+function regionStyle(lat, lon) {
+  let k;
+  if (lon >= -170 && lon < -50) k = lat > 15 ? 'namerica' : 'latam';
+  else if (lon >= -50 && lon < -25) k = 'latam';
+  else if (lon >= -25 && lon < 45 && lat >= 36) {
+    k = lat >= 56 ? 'nordic' : (lat < 46 && lon < 30 ? 'europeS' : (lon >= 22 ? 'east' : 'europeN'));
+  } else if (lon >= 45 && lat >= 46) k = lat >= 56 && lon < 60 ? 'east' : 'east';
+  else if (lat >= 12 && lat < 38 && lon >= -20 && lon < 63) k = 'mena';
+  else if (lat < 12 && lon >= -20 && lon < 55) k = 'africa';
+  else if (lon >= 63 && lon < 92 && lat < 38) k = 'sasia';
+  else if (lon >= 92 && lat >= 22) k = 'easia';
+  else if (lon >= 92 && lat < 22 && lat > -11) k = 'seasia';
+  else if (lon >= 110 && lat <= -11) k = 'oceania';
+  else if (lon >= 165 || lon < -170) k = 'oceania';
+  else k = 'europeN';
+  return STYLES[k];
+}
+
+/** Wall + roof colours (RGBA bytes; alpha carries a per-building random seed for the shader). */
+function buildingColours(props, h, seed, style, pitched) {
   const r = seed / 255;
-  const pick = (list) => list[Math.floor(r * list.length) % list.length];
-  let wall;
-  if (h >= 30) wall = pick([[214, 220, 228], [200, 210, 222], [226, 228, 230], [190, 202, 214]]);       // towers: glass/steel
-  else if (h >= 12) wall = pick([[232, 226, 214], [224, 220, 212], [214, 214, 210], [236, 232, 222], [222, 212, 198]]);
-  else wall = pick([[238, 230, 216], [230, 218, 200], [222, 206, 188], [240, 236, 228], [214, 196, 178]]);  // houses
-  // OSM building:colour when tagged (mixed in gently to keep the overall look calm)
+  const pick = (list, salt = 0) => list[Math.floor(((r * 9.73 + salt) % 1) * list.length) % list.length];
+  let wall = h >= 30 ? pick(style.tall) : h >= 13 ? pick(style.mid) : pick(style.house);
+  // OSM building:colour when tagged, mixed in gently to keep the overall look calm
   const c = typeof props.colour === 'string' && /^#[0-9a-f]{6}$/i.test(props.colour) ? props.colour : null;
   if (c) {
     const v = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
-    wall = wall.map((w, i) => Math.round(w * 0.65 + v[i] * 0.35));
+    wall = wall.map((w, i) => Math.round(w * 0.7 + v[i] * 0.3));
   }
-  const roof = h <= 12 && r < 0.6 ? pick([[176, 104, 82], [160, 92, 74], [150, 112, 96]])               // tiled roofs
-    : pick([[132, 138, 146], [118, 124, 132], [150, 152, 154]]);                                      // flat / grey
+  const roof = pitched ? pick(style.roofP, 0.37) : pick(style.roofF, 0.61);
   return [[...wall, seed], [...roof, seed]];
 }
 
@@ -597,8 +1033,10 @@ function buildingAppearance() {
           // some windows lit at night (warm, a few cool)
           float lit = win * step(0.52, r) * night;
           emissive = lit * mix(vec3(1.0, 0.78, 0.46), vec3(0.85, 0.92, 1.0), step(0.9, r)) * mix(0.35, 0.9, near);
+        } else if (v_st.y < -1.5) {
+          // gable end: plain wall, no windows
         } else {
-          base *= 0.95;
+          base *= 0.95;                                                // roof
         }
         base *= mix(1.0, 0.38, night);                                // walls and roofs go dark at night
         czm_materialInput mi;

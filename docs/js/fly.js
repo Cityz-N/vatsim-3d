@@ -97,6 +97,9 @@ export function flyCinematic(viewer, { target, heading, pitch, range }) {
         p = lerp(p0, pitch, ease(u));
         hd = lerpAngle(hd0, heading, ease(u));
       }
+      // never through the ground (hills / mountains): at least 30 m above the terrain
+      const g = viewer.scene.globe.show ? viewer.scene.globe.getHeight(Cartographic.fromRadians(pos.lon, pos.lat)) : undefined;
+      if (g !== undefined && h < g + 30) h = g + 30;
       cam.setView({ destination: Cartesian3.fromRadians(pos.lon, pos.lat, h), orientation: { heading: hd, pitch: p, roll: 0 } });
       if (u >= 1) stop(true);
     };

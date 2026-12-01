@@ -53,11 +53,45 @@ def mirror(src, dst, keep):
     return copied, removed
 
 
+def stamp_versions(docs):
+    """Add ?v=<hash of the code> to every script/style reference in the published copy.
+
+    GitHub Pages lets browsers cache files for ~10 minutes; without this, right after an update a browser
+    can run a new app.js with an old traffic.js (or the reverse) and features silently break.
+    """
+    import hashlib
+    import re
+    js_dir = os.path.join(docs, "js")
+    h = hashlib.sha1()
+    for name in sorted(os.listdir(js_dir)) + ["../css/app.css", "../index.html"]:
+        with open(os.path.join(js_dir, name), "rb") as f:
+            h.update(re.sub(rb"\?v=[0-9a-f]+", b"", f.read()))
+    v = h.hexdigest()[:10]
+    for name in os.listdir(js_dir):
+        if not name.endswith(".js"):
+            continue
+        p = os.path.join(js_dir, name)
+        with open(p, encoding="utf-8") as f:
+            t = f.read()
+        t2 = re.sub(r"""(from\s+['"]\./[\w-]+\.js)(\?v=[0-9a-f]+)?(['"])""", rf"\1?v={v}\3", t)
+        if t2 != t:
+            with open(p, "w", encoding="utf-8", newline="") as f:
+                f.write(t2)
+    p = os.path.join(docs, "index.html")
+    with open(p, encoding="utf-8") as f:
+        t = f.read()
+    t = re.sub(r'(src="js/app\.js|href="css/app\.css)(\?v=[0-9a-f]+)?"', rf'\1?v={v}"', t)
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        f.write(t)
+    print(f"version stamp: {v}")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     for src, dst, keep in MAP:
         c, r = mirror(os.path.join(ROOT, src), os.path.join(OUT, dst), keep)
         print(f"{dst + '/':12s} {c:5d} copied, {r:4d} removed")
+    stamp_versions(os.path.join(OUT, "docs"))
     for f in FILES:
         shutil.copy2(os.path.join(ROOT, f), os.path.join(OUT, f))
     with open(os.path.join(OUT, ".gitignore"), "w") as f:

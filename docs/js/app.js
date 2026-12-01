@@ -1,10 +1,10 @@
-import { CONFIG } from './config.js';
-import { createTerrain } from './terrain.js';
-import { loadManifest } from './models.js';
-import { Traffic } from './traffic.js';
-import { Buildings } from './buildings.js';
-import { Effects } from './effects.js';
-import { flyCinematic, cancelFlight } from './fly.js';
+import { CONFIG } from './config.js?v=9aec9f7610';
+import { createTerrain } from './terrain.js?v=9aec9f7610';
+import { loadManifest } from './models.js?v=9aec9f7610';
+import { Traffic } from './traffic.js?v=9aec9f7610';
+import { Buildings } from './buildings.js?v=9aec9f7610';
+import { Effects } from './effects.js?v=9aec9f7610';
+import { flyCinematic, cancelFlight } from './fly.js?v=9aec9f7610';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -39,6 +39,29 @@ scene.preRender.addEventListener(() => {
     Cartesian3.add(viewer.camera.directionWC, Cartesian3.multiplyByScalar(viewer.camera.upWC, -0.45, new Cartesian3()), l.direction);
     Cartesian3.normalize(l.direction, l.direction);
   }
+});
+
+// Solid ground for the camera: never below the terrain (Cesium's own collision check is not reliable with
+// a custom terrain provider, and tilting near hills could take the camera through the map).
+const CAM_FLOOR = 15;                         // metres above the terrain
+scene.preRender.addEventListener(() => {
+  const cam = viewer.camera;
+  const c = cam.positionCartographic;
+  const g = scene.globe.show ? scene.globe.getHeight(c) : undefined;
+  if (g === undefined || c.height >= g + CAM_FLOOR) return;
+  if (!Matrix4.equals(cam.transform, Matrix4.IDENTITY)) {
+    // following / chase (camera works relative to the aircraft): lift along the local up axis
+    const lift = Cartesian3.multiplyByScalar(Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(cam.positionWC), g + CAM_FLOOR - c.height, new Cartesian3());
+    const target = Cartesian3.add(cam.positionWC, lift, new Cartesian3());
+    const dir = cam.directionWC.clone(), up = cam.upWC.clone();
+    cam.lookAtTransform(Matrix4.IDENTITY);
+    cam.setView({ destination: target, orientation: { direction: dir, up } });
+    return;
+  }
+  cam.setView({
+    destination: Cartesian3.fromRadians(c.longitude, c.latitude, g + CAM_FLOOR),
+    orientation: { heading: cam.heading, pitch: cam.pitch, roll: cam.roll },
+  });
 });
 
 // Imagery / terrain detail: sharper in the distance, and keep tiles when panning back and forth.
@@ -182,6 +205,8 @@ viewer.clock.shouldAnimate = true;
   ctl.lookEventTypes = { eventType: E.LEFT_DRAG, modifier: K.SHIFT };
   ctl.inertiaSpin = 0.85;
   ctl.inertiaZoom = 0.75;
+  ctl.enableCollisionDetection = true;
+  ctl.minimumZoomDistance = 20;
   viewer.canvas.addEventListener('contextmenu', e => e.preventDefault());
 }
 
@@ -349,6 +374,22 @@ function renderNet() {
 $('net-toggle').onclick = () => $('net').classList.toggle('collapsed');
 
 // ---------------------------------------------------------------- tools
+// Reset view: stop following/chase, then a clean north-up, 45° view over the place you were looking at
+$('t-reset').onclick = () => {
+  cancelFlight();
+  setChase(false);
+  viewer.trackedEntity = undefined;
+  $('b-follow').classList.remove('on');
+  viewer.camera.lookAtTransform(Matrix4.IDENTITY);
+  const ray = viewer.camera.getPickRay(new Cesium.Cartesian2(viewer.canvas.clientWidth / 2, viewer.canvas.clientHeight / 2));
+  let focus = ray && scene.globe.pick(ray, scene);
+  const c = viewer.camera.positionCartographic;
+  if (!focus || c.height < (scene.globe.getHeight(c) ?? 0)) {        // looking at sky, or underground
+    const g = scene.globe.getHeight(c) ?? 0;
+    focus = Cartesian3.fromRadians(c.longitude, c.latitude, g);
+  }
+  flyCinematic(viewer, { target: () => focus, heading: 0, pitch: CMath.toRadians(-45), range: 18000 });
+};
 $('t-north').onclick = () => {
   const c = viewer.camera;
   c.flyTo({ destination: c.positionWC.clone(), orientation: { heading: 0, pitch: c.pitch, roll: 0 }, duration: 0.8 });
@@ -673,6 +714,7 @@ function saveView() {
   }));
 }
 viewer.camera.moveEnd.addEventListener(saveView);
+viewer.camera.changed.addEventListener(saveView);       // fires after every 10 % of view change
 setInterval(saveView, 3000);                 // also while following (the camera moves with the aircraft)
 addEventListener('pagehide', saveView);
 function savedView() {
