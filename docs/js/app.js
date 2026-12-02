@@ -1,14 +1,14 @@
-import { CONFIG } from './config.js?v=1d78acc179';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=1d78acc179';
-import { enableGeoid } from './geoid.js?v=1d78acc179';
-import { loadManifest } from './models.js?v=1d78acc179';
-import { Traffic } from './traffic.js?v=1d78acc179';
-import { Buildings, setPerf } from './buildings.js?v=1d78acc179';
-import { Effects } from './effects.js?v=1d78acc179';
-import { flyCinematic, cancelFlight } from './fly.js?v=1d78acc179';
-import { Cars } from './cars.js?v=1d78acc179';
-import { warmWorld } from './prefetch.js?v=1d78acc179';
-import { RunwayLights } from './runwaylights.js?v=1d78acc179';
+import { CONFIG } from './config.js?v=fda758923c';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=fda758923c';
+import { enableGeoid } from './geoid.js?v=fda758923c';
+import { loadManifest } from './models.js?v=fda758923c';
+import { Traffic } from './traffic.js?v=fda758923c';
+import { Buildings, setPerf } from './buildings.js?v=fda758923c';
+import { Effects } from './effects.js?v=fda758923c';
+import { flyCinematic, cancelFlight } from './fly.js?v=fda758923c';
+import { Cars } from './cars.js?v=fda758923c';
+import { warmWorld } from './prefetch.js?v=fda758923c';
+import { RunwayLights } from './runwaylights.js?v=fda758923c';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -242,6 +242,7 @@ viewer.clock.shouldAnimate = true;
 
 // Mouse: left-drag moves the map (X/Y), right-drag rotates/tilts, wheel zooms.
 // Touch keeps Cesium's defaults (one finger move, pinch zoom, two-finger rotate/tilt).
+let skyPress = false;                          // the current left press started on the sky
 {
   const ctl = scene.screenSpaceCameraController;
   const E = Cesium.CameraEventType, K = Cesium.KeyboardEventModifier;
@@ -256,6 +257,34 @@ viewer.clock.shouldAnimate = true;
   ctl.enableCollisionDetection = true;
   ctl.minimumZoomDistance = 20;
   viewer.canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  // The sky is not clickable: a left press that lands on the sky (above the horizon) neither drags the
+  // map (Cesium spins the whole globe around when you grab empty space) nor deselects the aircraft.
+  // Right-drag tilt and Ctrl/Shift-drag still work there.
+  const onSky = (x, y) => {
+    if (viewer.trackedEntity) return false;               // following an aircraft: drag/zoom orbit around it
+    const p = new Cesium.Cartesian2(x, y);
+    if (viewer.camera.pickEllipsoid(p)) return false;
+    const ray = viewer.camera.getPickRay(p);
+    if (ray && scene.globe.show && scene.globe.pick(ray, scene)) return false;   // mountain against the sky
+    if (!scene.globe.show && scene.pickPositionSupported && scene.pickPosition(p)) return false;
+    return true;
+  };
+  viewer.canvas.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.pointerType === 'touch') return;
+    const r = viewer.canvas.getBoundingClientRect();
+    skyPress = onSky(e.clientX - r.left, e.clientY - r.top);
+    ctl.enableRotate = ctl.enableTranslate = !skyPress;
+  }, true);
+  // the wheel over the sky does nothing either (zooming "into" empty space shoots the camera off)
+  viewer.canvas.addEventListener('wheel', e => {
+    const r = viewer.canvas.getBoundingClientRect();
+    ctl.enableZoom = !onSky(e.clientX - r.left, e.clientY - r.top);
+  }, { capture: true, passive: true });
+  window.addEventListener('pointerup', () => {
+    ctl.enableRotate = ctl.enableTranslate = true;
+    setTimeout(() => { skyPress = false; }, 0);              // after Cesium's click has been handled
+  });
 }
 
 function ionStatus(kind, text) {
@@ -529,21 +558,33 @@ function renderNet() {
 $('net-toggle').onclick = () => $('net').classList.toggle('collapsed');
 
 // ---------------------------------------------------------------- tools
-// Reset view: stop following/chase, then a clean north-up, 45° view over the place you were looking at
+// Reset view: stop following/chase, then stay where you are, ~3,000 ft above the ground, facing north
+// and looking straight ahead at the horizon
 $('t-reset').onclick = () => {
   cancelFlight();
   setChase(false);
   viewer.trackedEntity = undefined;
   $('b-follow').classList.remove('on');
   viewer.camera.lookAtTransform(Matrix4.IDENTITY);
-  const ray = viewer.camera.getPickRay(new Cesium.Cartesian2(viewer.canvas.clientWidth / 2, viewer.canvas.clientHeight / 2));
-  let focus = ray && scene.globe.pick(ray, scene);
-  const c = viewer.camera.positionCartographic;
-  if (!focus || c.height < (scene.globe.getHeight(c) ?? 0)) {        // looking at sky, or underground
-    const g = scene.globe.getHeight(c) ?? 0;
-    focus = Cartesian3.fromRadians(c.longitude, c.latitude, g);
-  }
-  flyCinematic(viewer, { target: () => focus, heading: 0, pitch: CMath.toRadians(-45), range: 18000 });
+  const c = Cesium.Cartographic.clone(viewer.camera.positionCartographic);
+  let g = scene.globe.show ? scene.globe.getHeight(c) : scene.getHeight(c, Cesium.HeightReference.CLAMP_TO_GROUND);
+  if (g === undefined || !Number.isFinite(g)) g = 0;
+  viewer.camera.flyTo({
+    destination: Cartesian3.fromRadians(c.longitude, c.latitude, g + 914),     // 3,000 ft
+    orientation: { heading: 0, pitch: 0, roll: 0 },
+    duration: c.height > 200000 ? 3 : 1.2,
+    // sharper terrain loads on the way: settle at 3,000 ft above the real ground
+    complete: () => {
+      let n = 0;
+      const fix = setInterval(() => {
+        const cam = viewer.camera, p = Cesium.Cartographic.clone(cam.positionCartographic);
+        const h = scene.globe.show ? scene.globe.getHeight(p) : scene.getHeight(p, Cesium.HeightReference.CLAMP_TO_GROUND);
+        if (++n > 8 || viewer.trackedEntity || Math.abs(cam.pitch) > 0.01 || Math.abs(CMath.negativePiToPi(cam.heading)) > 0.01) { clearInterval(fix); return; }
+        if (h !== undefined && Number.isFinite(h) && Math.abs(p.height - (h + 914)) > 20)
+          cam.setView({ destination: Cartesian3.fromRadians(p.longitude, p.latitude, h + 914), orientation: { heading: 0, pitch: 0, roll: 0 } });
+      }, 300);
+    },
+  });
 };
 $('t-north').onclick = () => {
   const c = viewer.camera;
@@ -773,6 +814,7 @@ function select(entity) {
 }
 viewer.selectedEntityChanged.addEventListener(e => {
   if (e?.isDestPin) { viewer.selectedEntity = selected; return; }    // clicking the pin keeps the aircraft
+  if (!e && skyPress) { viewer.selectedEntity = selected; return; }  // a click on the sky does nothing
   if (e !== selected) select(e?.vatsim ? e : null);
 });
 $('info-close').onclick = () => select(null);
