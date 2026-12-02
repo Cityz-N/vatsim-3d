@@ -6,7 +6,7 @@
 // lane offset, speed, phase) built once, and a vertex shader moves every car along its segment from the
 // clock. No per-car work in JavaScript per frame and no buffer re-uploads, however many cars there are.
 // (Each car loops along one road segment; with many cars per road it reads as continuous traffic.)
-import { PERF } from './buildings.js?v=8ee6be1777';
+import { PERF, LIGHT_EDGE, lightEdgeUniforms, EDGE_GLSL, edgeCode } from './buildings.js?v=ed4890ec12';
 
 const { Cartesian3, Cartographic } = Cesium;
 
@@ -39,12 +39,13 @@ let _app = null, _mat = null, _timeName = null, _nightName = null;
 function appearance() {
   if (_app) return _app;
   _mat = new Cesium.Material({ fabric: {
-    uniforms: { u_carTime: 0, u_carNight: 1 },
+    uniforms: { u_carTime: 0, u_carNight: 1, ...lightEdgeUniforms() },
     source: 'czm_material czm_getMaterial(czm_materialInput i) { return czm_getDefaultMaterial(i); }',
   } });
   const names = Object.keys(_mat._uniforms);                       // Cesium adds a suffix to each name
   _timeName = names.find(k => k.startsWith('u_carTime')) || 'u_carTime_0';
   _nightName = names.find(k => k.startsWith('u_carNight')) || 'u_carNight_1';
+  const eC = names.find(k => k.startsWith('u_edgeC')), eR = names.find(k => k.startsWith('u_edgeR'));
   _app = new Cesium.Appearance({
     material: _mat,
     translucent: false,
@@ -55,12 +56,15 @@ function appearance() {
       in vec3 position3DLow;
       in vec4 segv;      // segment vector (m), segment length
       in vec4 offv;      // lane offset vector (m), direction (+1 / -1)
-      in vec2 motion;    // laps per second, phase
+      in vec3 motion;    // laps per second, phase, main road
       in float batchId;
       uniform float ${_timeName};
       uniform float ${_nightName};      // 0 day ... 1 night
+      uniform vec3 ${eC};
+      uniform vec2 ${eR};
       out vec4 v_col;
       out float v_core;
+      ${EDGE_GLSL(eC, eR)}
       void main() {
         float u = fract(motion.y + ${_timeName} * motion.x);
         if (offv.w < 0.0) u = 1.0 - u;
@@ -74,12 +78,12 @@ function appearance() {
         if (fract(motion.y * 91.7) > mix(0.3, 1.0, night)) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
         vec3 c = mix(vec3(0.93, 0.93, 0.9), away ? vec3(1.0, 0.165, 0.10) : vec3(1.0, 0.957, 0.863), night);
         float scale = mix(1.5, 0.45, clamp((dist - 250.0) / 14750.0, 0.0, 1.0)) * mix(0.75, 1.0, night);
-        float fade = 1.0 - clamp((dist - 12000.0) / 30000.0, 0.0, 1.0);
+        float fade = (1.0 - smoothstep(12000.0, 42000.0, dist)) * edgeFade(p.xyz, motion.z);
         v_col = vec4(c, fade * mix(0.45, 1.0, night));
         v_core = 2.6 / (2.6 + 2.8);                       // core / (core + glow)
         gl_PointSize = (2.6 + 2.8) * scale * czm_pixelRatio;
         gl_Position = czm_modelViewProjectionRelativeToEye * p;
-        if (fade <= 0.0) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);   // clipped
+        if (fade <= 0.004) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);   // clipped
       }`,
     fragmentShaderSource: `
       in vec4 v_col;
@@ -117,7 +121,7 @@ function buildTileCars(lanes, scale) {
         pos.push(a.x, a.y, a.z);
         seg.push(b.x - a.x, b.y - a.y, b.z - a.z, len);
         off.push(rt.x * o, rt.y * o, rt.z * o, dir);
-        mot.push(v / len, Math.random());
+        mot.push(v / len, Math.random(), edgeCode(lane.cls !== 'minor'));
       }
     }
   }
@@ -129,7 +133,7 @@ function buildTileCars(lanes, scale) {
       position: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: positions }),
       segv: new Cesium.GeometryAttribute({ componentDatatype: F, componentsPerAttribute: 4, values: new Float32Array(seg) }),
       offv: new Cesium.GeometryAttribute({ componentDatatype: F, componentsPerAttribute: 4, values: new Float32Array(off) }),
-      motion: new Cesium.GeometryAttribute({ componentDatatype: F, componentsPerAttribute: 2, values: new Float32Array(mot) }),
+      motion: new Cesium.GeometryAttribute({ componentDatatype: F, componentsPerAttribute: 3, values: new Float32Array(mot) }),
     },
     primitiveType: Cesium.PrimitiveType.POINTS,
     boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
@@ -169,6 +173,8 @@ export class Cars {
     if (_mat) {
       _mat.uniforms.u_carTime = (performance.now() / 1000) % 20000;
       _mat.uniforms.u_carNight = Math.min(1, Math.max(0, (this.night - 0.1) / 0.4));
+      _mat.uniforms.u_edgeC = LIGHT_EDGE.centre;
+      _mat.uniforms.u_edgeR = new Cesium.Cartesian2(LIGHT_EDGE.r1, LIGHT_EDGE.r2);
     }
     if (!want) return;
     const now = performance.now();

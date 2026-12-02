@@ -8,7 +8,7 @@
 //   landing roll-out after a touchdown (thrust reversers on jets, reverse pitch roar on turboprops).
 // Each voice is placed in 3D around the camera (HRTF panning), gets quieter and duller with distance
 // (air absorbs the highs), and is Doppler-shifted when it moves towards or away from the camera.
-import { soundClass } from './models.js?v=8ee6be1777';
+import { soundClass } from './models.js?v=ed4890ec12';
 
 const { Cartesian3, Math: CMath } = Cesium;
 const KT = 0.514444;

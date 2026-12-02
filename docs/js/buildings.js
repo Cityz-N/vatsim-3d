@@ -1,8 +1,8 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=8ee6be1777';
-import { setVectorTilesUrl } from './prefetch.js?v=8ee6be1777';
+import { loadTile as loadTerrainTile } from './terrain.js?v=ed4890ec12';
+import { setVectorTilesUrl } from './prefetch.js?v=ed4890ec12';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -17,8 +17,112 @@ const SHOW_BELOW_M = 30000;      // camera height above ground under which build
 // ------------------------------------------------------------ night light styles
 const lightStyle = (hex, size, glowAlpha, glowW) => {
   const c = Cesium.Color.fromCssColorString(hex);
-  return { c, s: size, o: c.withAlpha(glowAlpha), w: glowW };
+  return { c, s: size, o: c.withAlpha(glowAlpha), w: glowW, ga: glowAlpha };
 };
+
+// ------------------------------------------------------------ where the lights fade out
+// Light tiles cover a square of map tiles around the point the camera looks at. Instead of a hard edge
+// where they stop, every light (and car) fades out smoothly before the edge of what is covered: shaders
+// read this shared state (a centre and two radii: all lights / main roads), updated as the view moves.
+export const LIGHT_EDGE = { centre: new Cesium.Cartesian3(), target: null, r1: 1e7, r2: 1e7 };
+export function lightEdgeUniforms() {
+  return { u_edgeC: LIGHT_EDGE.centre, u_edgeR: new Cesium.Cartesian2(LIGHT_EDGE.r1, LIGHT_EDGE.r2) };
+}
+// GLSL: fade factor (0..1) for a vertex at eye-relative position p. `code` packs two things: 0..0.5 for
+// ordinary lights, 1..1.5 for main roads (outer radius), the fraction being a per-light random value.
+// Towards the edge lights thin out (fewer and fewer, like suburbs) as well as dim, so there is no line.
+export const EDGE_GLSL = (cName, rName) => `
+  float edgeFade(vec3 p, float code) {
+    vec3 wc = p + czm_viewerPositionWC;
+    bool major = code >= 0.75;
+    float r = major ? ${rName}.y : ${rName}.x;
+    float rnd = fract(code) * 2.0;
+    float f = 1.0 - smoothstep(r * 0.3, r * 0.97, length(wc - ${cName}));
+    return rnd < f ? sqrt(f) : 0.0;
+  }`;
+/** Pack main-road flag + a random value for EDGE_GLSL. */
+export const edgeCode = major => (major ? 1 : 0) + Math.random() * 0.4999;
+
+// Street / window / airport lights: one points primitive per light tile with its own shader (soft
+// distance and edge fades, which PointPrimitiveCollection cannot do).
+let _lightApp = null, _lightMat = null, _lightNames = null;
+function lightAppearance() {
+  if (_lightApp) return _lightApp;
+  _lightMat = new Cesium.Material({ fabric: {
+    uniforms: lightEdgeUniforms(),
+    source: 'czm_material czm_getMaterial(czm_materialInput i) { return czm_getDefaultMaterial(i); }',
+  } });
+  const names = Object.keys(_lightMat._uniforms);
+  const C = names.find(k => k.startsWith('u_edgeC')), R = names.find(k => k.startsWith('u_edgeR'));
+  _lightNames = { C, R };
+  _lightApp = new Cesium.Appearance({
+    material: _lightMat, translucent: false, closed: false,
+    renderState: { depthTest: { enabled: true }, depthMask: false, blending: Cesium.BlendingState.ALPHA_BLEND },
+    vertexShaderSource: `
+      in vec3 position3DHigh;
+      in vec3 position3DLow;
+      in vec4 col;       // rgb, glow alpha
+      in vec3 prm;       // core size (px), glow width (px), main road
+      in float batchId;
+      uniform vec3 ${C};
+      uniform vec2 ${R};
+      out vec4 v_col;
+      out float v_core;
+      out float v_glow;
+      ${EDGE_GLSL(C, R)}
+      void main() {
+        vec4 p = czm_computePosition();
+        float dist = length(p.xyz);
+        // fade before the edge of the covered area, and into the distance haze
+        float a = edgeFade(p.xyz, prm.z) * (1.0 - smoothstep(22000.0, 60000.0, dist));
+        if (a < 0.004) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); gl_PointSize = 0.0; return; }
+        float scale = mix(1.35, 0.45, clamp((dist - 300.0) / 14700.0, 0.0, 1.0));
+        float total = prm.x + 2.0 * prm.y;
+        v_core = prm.x / total;
+        v_col = vec4(col.rgb, a);
+        v_glow = col.a;
+        gl_PointSize = total * scale * czm_pixelRatio;
+        gl_Position = czm_modelViewProjectionRelativeToEye * p;
+      }`,
+    fragmentShaderSource: `
+      in vec4 v_col;
+      in float v_core;
+      in float v_glow;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        if (r > 1.0) discard;
+        float a = r < v_core ? 1.0 : v_glow * (1.0 - smoothstep(0.75, 1.0, r));
+        out_FragColor = vec4(v_col.rgb, v_col.a * a);
+      }`,
+  });
+  return _lightApp;
+}
+/** Push the current fade centre / radii into the light shader (every frame). */
+function updateLightUniforms() {
+  if (!_lightMat) return;
+  _lightMat.uniforms.u_edgeC = LIGHT_EDGE.centre;
+  _lightMat.uniforms.u_edgeR = new Cesium.Cartesian2(LIGHT_EDGE.r1, LIGHT_EDGE.r2);
+}
+function lightPrimitive(pos, col, prm, n) {
+  const positions = new Float64Array(pos);
+  const F = Cesium.ComponentDatatype.FLOAT;
+  const geometry = new Cesium.Geometry({
+    attributes: {
+      position: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: positions }),
+      col: new Cesium.GeometryAttribute({ componentDatatype: F, componentsPerAttribute: 4, values: new Float32Array(col) }),
+      prm: new Cesium.GeometryAttribute({ componentDatatype: F, componentsPerAttribute: 3, values: new Float32Array(prm) }),
+    },
+    primitiveType: Cesium.PrimitiveType.POINTS,
+    boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+  });
+  const prim = new Cesium.Primitive({
+    geometryInstances: new Cesium.GeometryInstance({ geometry }),
+    appearance: lightAppearance(), asynchronous: false, compressVertices: false,
+    allowPicking: false, releaseGeometryInstances: true,
+  });
+  prim.length = n;                       // light count (the cache budget reads it)
+  return prim;
+}
 // pinpoints, like real lights seen from altitude (a soft 1 px halo, not blobs)
 const L_SODIUM = lightStyle('#ffae55', 1.6, 0.22, 1.2);       // residential street lights
 const L_LED = lightStyle('#fff2dc', 1.5, 0.2, 1.0);           // main roads
@@ -208,6 +312,15 @@ export class Buildings {
     this.collection = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.jobs = [];
     viewer.scene.preRender.addEventListener(() => this.runJobs());
+    // glide the light fade centre towards the view's focus (no jumps when update() moves it)
+    viewer.scene.preRender.addEventListener(() => {
+      const T = LIGHT_EDGE.target;
+      if (!T) return;
+      if (Cartesian3.magnitude(LIGHT_EDGE.centre) < 1 || Cartesian3.distance(LIGHT_EDGE.centre, T) > 60000)
+        Cartesian3.clone(T, LIGHT_EDGE.centre);
+      else Cartesian3.lerp(LIGHT_EDGE.centre, T, 0.08, LIGHT_EDGE.centre);
+      updateLightUniforms();
+    });
     this.airportCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.treesCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
     this.lightsCol = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
@@ -233,7 +346,7 @@ export class Buildings {
     const hit = ray && (v.scene.globe.show ? v.scene.globe.pick(ray, v.scene)
       : c.pickEllipsoid(new Cesium.Cartesian2(v.canvas.clientWidth / 2, v.canvas.clientHeight / 2)));
     const carto = hit ? Cesium.Cartographic.fromCartesian(hit) : c.positionCartographic;
-    return { lon: Cesium.Math.toDegrees(carto.longitude), lat: Cesium.Math.toDegrees(carto.latitude) };
+    return { lon: Cesium.Math.toDegrees(carto.longitude), lat: Cesium.Math.toDegrees(carto.latitude), h: hit ? carto.height : 0 };
   }
 
   /** Run queued tile-building jobs for at most PERF.jobMs per frame (always at least one). */
@@ -313,8 +426,17 @@ export class Buildings {
     this.lightsCol.show = lightsWanted && this.inRange;
     if (agl >= SHOW_BELOW_M) return;
 
-    const { lon, lat } = this.focus();
-    if (lanesWanted) this.updateLights(lon, lat);
+    const { lon, lat, h } = this.focus();
+    if (lanesWanted) {
+      this.updateLights(lon, lat);
+      // fade radii: what the rings are sure to cover around any point of the centre tile
+      const tile = z => 40075016.7 * Math.cos(lat * Math.PI / 180) / 2 ** z;
+      const rings = PERF.lightRings;
+      const inner = rings.find(r => !r.outer) || rings[0], outer = rings.find(r => r.outer);
+      LIGHT_EDGE.r1 = (Math.max(1, inner.r) + 0.3) * tile(inner.z);
+      LIGHT_EDGE.r2 = outer ? (Math.max(1, outer.r) + 0.3) * tile(outer.z) : LIGHT_EDGE.r1;
+      LIGHT_EDGE.target = Cartesian3.fromDegrees(lon, lat, h, undefined, LIGHT_EDGE.target || new Cartesian3());
+    }
     if (!this.enabled) return;
     const fx = (lon + 180) / 360 * N;
     const r = lat * Math.PI / 180;
@@ -475,16 +597,15 @@ export class Buildings {
     const inside = (px, py) => px >= 0 && py >= 0 && px < ext && py < ext;
     const latC = toLat(ext / 2);
     const mpp = 40075016.7 * Math.cos(latC * Math.PI / 180) / N / ext;    // metres per tile unit
-    const pc = new Cesium.PointPrimitiveCollection();
-    let n = 0;
+    const pos = [], col = [], prm = [], scratch = new Cartesian3();
+    let n = 0, major = 0;                  // major: main-road lights (kept out to the outer radius)
     const add = (px, py, lift, style) => {
       if (!inside(px, py) || n > 22000 || coveredByInner(px, py)) return;
       n++;
-      pc.add({
-        position: Cartesian3.fromDegrees(toLon(px), toLat(py), ground(px, py) + lift),
-        color: style.c, pixelSize: style.s, outlineColor: style.o, outlineWidth: style.w,
-        scaleByDistance: LIGHT_SCALE, translucencyByDistance: LIGHT_FADE,
-      });
+      const p = Cartesian3.fromDegrees(toLon(px), toLat(py), ground(px, py) + lift, undefined, scratch);
+      pos.push(p.x, p.y, p.z);
+      col.push(style.c.red, style.c.green, style.c.blue, style.ga);
+      prm.push(style.s, style.w, edgeCode(major));
     };
     // points every `spacing` metres along a polyline, perpendicular offset `off` metres (+ = left)
     const along = (line, spacing, off, lift, style, phase = 0) => {
@@ -509,9 +630,11 @@ export class Buildings {
       if (!sp || !f.lines || f.props.brunnel === 'tunnel') continue;
       if (ring.outer && !sp.major) continue;
       const style = sp.white ? L_LED : L_SODIUM;
+      major = sp.major ? 1 : 0;
       for (const ln of f.lines) along(ln, sp.m, sp.both ? 9 : 0, 8, style, (ln[0][0] * 0.37) % 1);
       if (sp.both) for (const ln of f.lines) along(ln, sp.m, -9, 8, style, (ln[0][1] * 0.53) % 1);
     }
+    major = 0;
     // lit windows: most buildings show one or two lights on their roof line (as seen from above)
     for (const f of (ring.outer ? [] : d.building)) {
       if (f.props.hide_3d) continue;
@@ -542,8 +665,8 @@ export class Buildings {
         }
       }
     }
-    if (!n) { pc.destroy(); return null; }
-    return pc;
+    if (!n) return null;
+    return lightPrimitive(pos, col, prm, n);
   }
 
   /** One tile of buildings as a single custom mesh: walls carry (metres along the facade, height) so the

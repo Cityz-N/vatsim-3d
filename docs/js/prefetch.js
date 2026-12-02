@@ -4,7 +4,7 @@
 //  - prefetchArea(lon, lat): when a flight starts, the destination's imagery + terrain at every detail level
 //    (and its building / light tiles) download during the trip, so the descent lands on a ready scene.
 // Requests are low priority and limited in number, so they never slow down what is on screen.
-import { loadTile as loadTerrainTile } from './terrain.js?v=8ee6be1777';
+import { loadTile as loadTerrainTile } from './terrain.js?v=ed4890ec12';
 
 const ESRI = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 let tilesUrl = null;                         // OpenFreeMap tile template (set from buildings)

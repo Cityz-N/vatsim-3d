@@ -1,16 +1,16 @@
-import { CONFIG } from './config.js?v=8ee6be1777';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=8ee6be1777';
-import { enableGeoid } from './geoid.js?v=8ee6be1777';
-import { loadManifest } from './models.js?v=8ee6be1777';
-import { Traffic } from './traffic.js?v=8ee6be1777';
-import { Buildings, setPerf } from './buildings.js?v=8ee6be1777';
-import { Effects } from './effects.js?v=8ee6be1777';
-import { flyCinematic, cancelFlight } from './fly.js?v=8ee6be1777';
-import { Cars } from './cars.js?v=8ee6be1777';
-import { warmWorld } from './prefetch.js?v=8ee6be1777';
-import { RunwayLights } from './runwaylights.js?v=8ee6be1777';
-import { Cinematic } from './cinematic.js?v=8ee6be1777';
-import { Sounds } from './sounds.js?v=8ee6be1777';
+import { CONFIG } from './config.js?v=ed4890ec12';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=ed4890ec12';
+import { enableGeoid } from './geoid.js?v=ed4890ec12';
+import { loadManifest } from './models.js?v=ed4890ec12';
+import { Traffic } from './traffic.js?v=ed4890ec12';
+import { Buildings, setPerf } from './buildings.js?v=ed4890ec12';
+import { Effects } from './effects.js?v=ed4890ec12';
+import { flyCinematic, cancelFlight } from './fly.js?v=ed4890ec12';
+import { Cars } from './cars.js?v=ed4890ec12';
+import { warmWorld } from './prefetch.js?v=ed4890ec12';
+import { RunwayLights } from './runwaylights.js?v=ed4890ec12';
+import { Cinematic } from './cinematic.js?v=ed4890ec12';
+import { Sounds } from './sounds.js?v=ed4890ec12';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -197,6 +197,8 @@ function updateLight() {
   }
   g.enableLighting = false;
   scene.light = camLight;
+  // night haze: the far ground melts into the dark sky (hides where detail and lights stop)
+  scene.fog.density = 1.5e-4 * (1 + 1.2 * night);
   const tint = dawn ? C_DAWN : C_DUSK;
   const col = Cesium.Color.lerp(Cesium.Color.WHITE, tint, warm * 0.9, new Cesium.Color());
   Cesium.Color.lerp(col, C_NIGHT, night, col);
@@ -214,7 +216,8 @@ function updateLight() {
     // city lights source is ~600 m/pixel: strong from altitude, only a hint near the ground
     nightLayer.show = night > 0.05;
     // stronger near the ground than before, so towns beyond the street-light rings still glow
-    nightLayer.alpha = night * 0.6 * Math.max(0.35, Math.min(1, (c.height - 2000) / 80000));
+    // (kept fairly strong low down: it is the soft glow that carries on where the street lights fade)
+    nightLayer.alpha = night * 0.6 * Math.max(0.6, Math.min(1, (c.height - 2000) / 80000));
     nightLayer.dayAlpha = 1;
     nightLayer.nightAlpha = 1;
   }
