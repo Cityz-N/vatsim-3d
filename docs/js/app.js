@@ -1,16 +1,16 @@
-import { CONFIG } from './config.js?v=8e08183a89';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=8e08183a89';
-import { enableGeoid } from './geoid.js?v=8e08183a89';
-import { loadManifest } from './models.js?v=8e08183a89';
-import { Traffic } from './traffic.js?v=8e08183a89';
-import { Buildings, setPerf } from './buildings.js?v=8e08183a89';
-import { Effects } from './effects.js?v=8e08183a89';
-import { flyCinematic, cancelFlight } from './fly.js?v=8e08183a89';
-import { Cars } from './cars.js?v=8e08183a89';
-import { warmWorld } from './prefetch.js?v=8e08183a89';
-import { RunwayLights } from './runwaylights.js?v=8e08183a89';
-import { Cinematic } from './cinematic.js?v=8e08183a89';
-import { Sounds } from './sounds.js?v=8e08183a89';
+import { CONFIG } from './config.js?v=8ee6be1777';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=8ee6be1777';
+import { enableGeoid } from './geoid.js?v=8ee6be1777';
+import { loadManifest } from './models.js?v=8ee6be1777';
+import { Traffic } from './traffic.js?v=8ee6be1777';
+import { Buildings, setPerf } from './buildings.js?v=8ee6be1777';
+import { Effects } from './effects.js?v=8ee6be1777';
+import { flyCinematic, cancelFlight } from './fly.js?v=8ee6be1777';
+import { Cars } from './cars.js?v=8ee6be1777';
+import { warmWorld } from './prefetch.js?v=8ee6be1777';
+import { RunwayLights } from './runwaylights.js?v=8ee6be1777';
+import { Cinematic } from './cinematic.js?v=8ee6be1777';
+import { Sounds } from './sounds.js?v=8ee6be1777';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -611,15 +611,36 @@ const sounds = new Sounds(viewer, traffic);
 function setSound(on) {
   sounds.setOn(on);
   $('t-sound').classList.toggle('on', on);
+  $('snd-toggle').classList.toggle('on', on);
+  $('snd-toggle').querySelector('b').textContent = on ? 'On' : 'Off';
   try { localStorage.setItem('vatsim3d.sound', on ? '1' : '0'); } catch { }
 }
-// (a remembered "on" that the browser has not let start yet counts as off: the click turns it on)
-$('t-sound').onclick = () => setSound(!sounds.on);
+// the speaker button opens a small menu: on/off + volume
+$('t-sound').onclick = e => {
+  e.stopPropagation();
+  $('sound-menu').hidden = !$('sound-menu').hidden;
+  $('light-menu').hidden = $('perf-menu').hidden = true;
+};
+$('snd-toggle').onclick = e => { e.stopPropagation(); setSound(!sounds.on); };
+{
+  const saved = parseFloat(localStorage.getItem('vatsim3d.soundVol'));
+  if (Number.isFinite(saved)) { sounds.setVolume(saved); $('snd-vol').value = Math.round(saved * 100); }
+  $('snd-vol').oninput = () => {
+    const v = $('snd-vol').value / 100;
+    sounds.setVolume(v);
+    try { localStorage.setItem('vatsim3d.soundVol', String(v)); } catch { }
+  };
+}
+document.addEventListener('click', e => {
+  if (!$('sound-menu').hidden && !$('sound-menu').contains(e.target)) $('sound-menu').hidden = true;
+});
 if (localStorage.getItem('vatsim3d.sound') === '1') {
   $('t-sound').classList.add('on');
-  // first click anywhere starts it (a click on the sound button itself is that button's own toggle)
+  $('snd-toggle').classList.add('on');
+  $('snd-toggle').querySelector('b').textContent = 'On';
+  // first click anywhere starts it (except the menu's own on/off button, which does its own toggle)
   document.addEventListener('pointerdown', e => {
-    if (!sounds.on && !$('t-sound').contains(e.target) && $('t-sound').classList.contains('on')) setSound(true);
+    if (!sounds.on && !$('snd-toggle').contains(e.target) && $('t-sound').classList.contains('on')) setSound(true);
   }, { once: true, capture: true });
 }
 // ---------------------------------------------------------------- performance modes

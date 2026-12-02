@@ -4,12 +4,11 @@
 //   jets       broadband exhaust roar + fan/compressor whine (+ "buzz-saw" tone at take-off power on big fans)
 //   props      blade-pass buzz (sawtooth) + engine firing pulses (pistons) or turbine whine (turboprops)
 // The engine power follows what the aircraft is doing, worked out from the VATSIM data:
-//   parked (silent until it has moved once: engines are probably off), taxiing (idle, little bursts when
-//   it speeds up), take-off roll (spooling up to full power), climb, cruise, descent/approach, and the
+//   stopped on the ground (silent), taxiing (a low, quiet idle), take-off roll (spooling up to full power), climb, cruise, descent/approach, and the
 //   landing roll-out after a touchdown (thrust reversers on jets, reverse pitch roar on turboprops).
 // Each voice is placed in 3D around the camera (HRTF panning), gets quieter and duller with distance
 // (air absorbs the highs), and is Doppler-shifted when it moves towards or away from the camera.
-import { soundClass } from './models.js?v=8e08183a89';
+import { soundClass } from './models.js?v=8ee6be1777';
 
 const { Cartesian3, Math: CMath } = Cesium;
 const KT = 0.514444;
@@ -31,7 +30,8 @@ export class Sounds {
     this.traffic = traffic;
     this.ctx = null;
     this.on = false;
-    this.voices = new Map();          // aircraft state -> voice
+    this.volume = 0.45;
+    this.voices = new Map();         // aircraft state -> voice
     this.mem = new Map();             // aircraft state -> { gs, at, landedAt, liftoffAt, moved, ground }
     this._pick = 0;
     this._last = 0;
@@ -42,6 +42,12 @@ export class Sounds {
     });
     // remember what every aircraft did (touchdowns, lift-offs) even while sound is off
     setInterval(() => this.watch(), 1000);
+  }
+
+  /** Volume 0..1 (the slider); squared so the slider feels even to the ear. */
+  setVolume(x) {
+    this.volume = CMath.clamp(x, 0, 1);
+    if (this.master) this.master.gain.setTargetAtTime(this.volume * this.volume * 1.2, this.ctx.currentTime, 0.05);
   }
 
   /** Turn sound on/off (must be called from a click the first time: browsers need a user gesture). */
@@ -62,7 +68,7 @@ export class Sounds {
   init() {
     const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
     this.master = ctx.createGain();
-    this.master.gain.value = 0.9;
+    this.setVolume(this.volume);
     const comp = ctx.createDynamicsCompressor();             // many loud jets at once: no clipping
     comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 4;
     this.master.connect(comp).connect(ctx.destination);
@@ -112,10 +118,10 @@ export class Sounds {
         const rev = c.kind === 'jet' ? CMath.clamp((gs - 45) / 40, 0, 1) : c.turbine ? CMath.clamp((gs - 40) / 40, 0, 1) * 0.7 : 0;
         return { power: 0.15 + rev * 0.55, rev, on: true };
       }
-      if (gs > 40 && acc > -0.5) return { power: 1, rev: 0, on: true };          // take-off roll
-      if (gs > 4 && acc > 1.2) return { power: 0.85, rev: 0, on: true };         // spooling up for take-off
-      if (gs > 1) return { power: acc > 0.3 ? 0.32 : 0.2, rev: 0, on: true };    // taxiing
-      return { power: 0.15, rev: 0, on: true };                                   // stopped, engines running
+      if (gs > 45 && acc > -0.5) return { power: 1, rev: 0, on: true };          // take-off roll
+      if (gs > 20 && acc > 2.5) return { power: 0.85, rev: 0, on: true };        // spooling up for take-off
+      if (gs > 1) return { power: 0.1, rev: 0, on: true, level: 0.3 };           // taxiing: a low idle
+      return { power: 0, rev: 0, on: false };                                     // stopped: silent
     }
     if (now - m.liftoffAt < 60) return { power: 0.95, rev: 0, on: true };        // initial climb
     if (s.vs > 1.5) return { power: 0.85, rev: 0, on: true };                     // climb
@@ -162,8 +168,7 @@ export class Sounds {
       const n1 = noise(); v.roarF = filt('lowpass', 600, 0.5); v.roarG = gain(0); n1.connect(v.roarF).connect(v.roarG).connect(out);
       v.noiseSrc = [n1];
     }
-    out.gain.setTargetAtTime(c.vol, ctx.currentTime, 0.4);   // fade in
-    return v;
+    return v;                                                 // drive() fades it in
   }
 
   dropVoice(v) {
@@ -180,6 +185,8 @@ export class Sounds {
     const up = ph.power > v.power;
     v.power += (ph.power - v.power) * Math.min(1, dt / (up ? c.spool : c.spool * 0.7));
     v.rev += (ph.rev - v.rev) * Math.min(1, dt / 1.2);
+    // overall loudness of this aircraft (taxiing aircraft are kept low); slow so changes are smooth
+    v.out.gain.setTargetAtTime(c.vol * (ph.on ? ph.level ?? 1 : 0), t, 0.8);
     const p = v.power, live = ph.on || p > 0.02 ? 1 : 0;
     // Doppler from how fast the distance changes
     if (v.dist !== null && this._rawDt > 0.005) {
