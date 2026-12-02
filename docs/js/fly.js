@@ -2,7 +2,7 @@
 // (accelerating, then slowing down), zoom back in to the final view. Replaces Cesium's flyTo, whose path
 // swings the camera around on long trips.
 
-import { prefetchArea } from './prefetch.js?v=4ac0146f80';
+import { prefetchArea } from './prefetch.js?v=8e08183a89';
 
 const { Cartesian3, Cartographic, Math: CMath } = Cesium;
 const R = 6371008.8;

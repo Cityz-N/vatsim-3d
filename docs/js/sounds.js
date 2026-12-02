@@ -9,7 +9,7 @@
 //   landing roll-out after a touchdown (thrust reversers on jets, reverse pitch roar on turboprops).
 // Each voice is placed in 3D around the camera (HRTF panning), gets quieter and duller with distance
 // (air absorbs the highs), and is Doppler-shifted when it moves towards or away from the camera.
-import { soundClass } from './models.js?v=4ac0146f80';
+import { soundClass } from './models.js?v=8e08183a89';
 
 const { Cartesian3, Math: CMath } = Cesium;
 const KT = 0.514444;
@@ -20,9 +20,9 @@ const MAX_VOICES = 6;
 const CLASS = {
   'prop-s': { kind: 'prop', ref: 12, range: 1800, vol: 0.55, spool: 0.8, blades: 2, rpm: [750, 2650], cyl: 4 },
   'prop-m': { kind: 'prop', ref: 28, range: 3500, vol: 0.75, spool: 1.6, blades: 6, rpm: [650, 1200], turbine: 6200 },
-  'jet-s':  { kind: 'jet', ref: 22, range: 3000, vol: 0.65, spool: 2.5, whine: 5600, buzz: 0, roar: 1.25 },
-  'jet-m':  { kind: 'jet', ref: 38, range: 5000, vol: 0.85, spool: 3.5, whine: 3300, buzz: 118, roar: 1.0 },
-  'heavy':  { kind: 'jet', ref: 60, range: 7000, vol: 1.0,  spool: 4.5, whine: 2400, buzz: 78, roar: 0.8 },
+  'jet-s':  { kind: 'jet', ref: 22, range: 3000, vol: 0.65, spool: 2.5, whine: 2600, buzz: 0, roar: 1.3 },
+  'jet-m':  { kind: 'jet', ref: 38, range: 5000, vol: 0.85, spool: 3.5, whine: 1600, buzz: 105, roar: 1.0 },
+  'heavy':  { kind: 'jet', ref: 60, range: 7000, vol: 1.0,  spool: 4.5, whine: 1150, buzz: 70, roar: 0.75 },
 };
 
 export class Sounds {
@@ -141,13 +141,15 @@ export class Sounds {
     const gain = g => { const x = ctx.createGain(); x.gain.value = g; return x; };
 
     if (c.kind === 'jet') {
-      const n1 = noise(); v.roarF = filt('lowpass', 400, 0.5); v.roarG = gain(0); n1.connect(v.roarF).connect(v.roarG).connect(out);
-      const n2 = noise(); v.hissF = filt('bandpass', 2600, 0.6); v.hissG = gain(0); n2.connect(v.hissF).connect(v.hissG).connect(out);
+      // mostly noise, like the real thing heard from outside: a deep rumble, a broad roar whose centre
+      // rises with power, a little upper "air" texture; the fan tone is only a faint hint
+      const n0 = noise(); v.rumbleF = filt('lowpass', 140, 0.6); v.rumbleG = gain(0); n0.connect(v.rumbleF).connect(v.rumbleG).connect(out);
+      const n1 = noise(); v.roarF = filt('bandpass', 250, 0.45); v.roarG = gain(0); n1.connect(v.roarF).connect(v.roarG).connect(out);
+      const n2 = noise(); v.hissF = filt('lowpass', 900, 0.5); v.hissG = gain(0); n2.connect(v.hissF).connect(v.hissG).connect(out);
       v.whine = osc('sine', c.whine * 0.4); v.whineG = gain(0); v.whine.connect(v.whineG).connect(out);
-      v.whine2 = osc('triangle', c.whine * 0.6); v.whine2G = gain(0); v.whine2.connect(v.whine2G).connect(out);
-      if (c.buzz) { v.buzz = osc('sawtooth', c.buzz); v.buzzF = filt('lowpass', 1400, 1); v.buzzG = gain(0); v.buzz.connect(v.buzzF).connect(v.buzzG).connect(out); }
-      const n3 = noise(); v.revF = filt('lowpass', 900, 0.4); v.revG = gain(0); n3.connect(v.revF).connect(v.revG).connect(out);
-      v.noiseSrc = [n1, n2, n3];
+      if (c.buzz) { v.buzz = osc('sawtooth', c.buzz); v.buzzF = filt('lowpass', 500, 0.8); v.buzzG = gain(0); v.buzz.connect(v.buzzF).connect(v.buzzG).connect(out); }
+      const n3 = noise(); v.revF = filt('lowpass', 600, 0.5); v.revG = gain(0); n3.connect(v.revF).connect(v.revG).connect(out);
+      v.noiseSrc = [n0, n1, n2, n3];
     } else {
       v.prop = osc('sawtooth', 60); v.prop2 = osc('sawtooth', 60.7);
       v.propF = filt('lowpass', 700, 1.2); v.propG = gain(0);
@@ -191,20 +193,20 @@ export class Sounds {
 
     if (c.kind === 'jet') {
       const n1 = 0.22 + 0.78 * p;                                   // fan speed
-      v.roarF.frequency.setTargetAtTime((250 + 2600 * p * p) * c.roar * dop, t, k);
-      v.roarG.gain.setTargetAtTime(live * (0.25 + 1.6 * p * p), t, k);
-      v.hissG.gain.setTargetAtTime(live * 0.5 * p * p * p, t, k);
+      v.rumbleF.frequency.setTargetAtTime((90 + 90 * p) * c.roar * dop, t, k);
+      v.rumbleG.gain.setTargetAtTime(live * (0.9 + 2.2 * p), t, k);
+      v.roarF.frequency.setTargetAtTime((160 + 480 * p) * c.roar * dop, t, k);
+      v.roarG.gain.setTargetAtTime(live * (0.5 + 2.4 * p * p), t, k);
+      v.hissF.frequency.setTargetAtTime((500 + 1100 * p) * c.roar * dop, t, k);
+      v.hissG.gain.setTargetAtTime(live * (0.08 + 0.45 * p * p), t, k);
       v.whine.frequency.setTargetAtTime(c.whine * n1 * dop, t, k);
-      v.whine2.frequency.setTargetAtTime(c.whine * 1.47 * n1 * dop, t, k);
-      // the whine stands out most at low and medium power (taxi, approach), under the roar at full power
-      v.whineG.gain.setTargetAtTime(live * 0.05 * (0.6 + p) * (1.2 - p * 0.6), t, k);
-      v.whine2G.gain.setTargetAtTime(live * 0.018 * (0.4 + p), t, k);
+      v.whineG.gain.setTargetAtTime(live * 0.006 * (1.3 - p * 0.8), t, k);   // faint, mostly at idle
       if (v.buzz) {
         v.buzz.frequency.setTargetAtTime(c.buzz * n1 * dop, t, k);
-        v.buzzG.gain.setTargetAtTime(live * 0.08 * CMath.clamp((p - 0.8) / 0.2, 0, 1), t, k);
+        v.buzzG.gain.setTargetAtTime(live * 0.03 * CMath.clamp((p - 0.85) / 0.15, 0, 1), t, k);
       }
-      v.revG.gain.setTargetAtTime(1.3 * v.rev, t, 0.3);
-      v.revF.frequency.setTargetAtTime((700 + 1500 * v.rev) * dop, t, k);
+      v.revG.gain.setTargetAtTime(2.2 * v.rev, t, 0.3);
+      v.revF.frequency.setTargetAtTime((350 + 700 * v.rev) * dop, t, k);
     } else {
       const rpm = c.rpm[0] + (c.rpm[1] - c.rpm[0]) * Math.min(1, p + v.rev * 0.6);
       const bpf = rpm / 60 * c.blades;                              // blade-pass frequency
