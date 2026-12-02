@@ -1,14 +1,14 @@
-import { CONFIG } from './config.js?v=c7318df7b8';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=c7318df7b8';
-import { enableGeoid } from './geoid.js?v=c7318df7b8';
-import { loadManifest } from './models.js?v=c7318df7b8';
-import { Traffic } from './traffic.js?v=c7318df7b8';
-import { Buildings, setPerf } from './buildings.js?v=c7318df7b8';
-import { Effects } from './effects.js?v=c7318df7b8';
-import { flyCinematic, cancelFlight } from './fly.js?v=c7318df7b8';
-import { Cars } from './cars.js?v=c7318df7b8';
-import { warmWorld } from './prefetch.js?v=c7318df7b8';
-import { RunwayLights } from './runwaylights.js?v=c7318df7b8';
+import { CONFIG } from './config.js?v=1d78acc179';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=1d78acc179';
+import { enableGeoid } from './geoid.js?v=1d78acc179';
+import { loadManifest } from './models.js?v=1d78acc179';
+import { Traffic } from './traffic.js?v=1d78acc179';
+import { Buildings, setPerf } from './buildings.js?v=1d78acc179';
+import { Effects } from './effects.js?v=1d78acc179';
+import { flyCinematic, cancelFlight } from './fly.js?v=1d78acc179';
+import { Cars } from './cars.js?v=1d78acc179';
+import { warmWorld } from './prefetch.js?v=1d78acc179';
+import { RunwayLights } from './runwaylights.js?v=1d78acc179';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -910,9 +910,37 @@ function flyToAircraft(entity) {
 function flyToAirport(a) {
   select(null);
   history.replaceState(null, '', '#' + a.icao);
-  const elev = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(a.lon, a.lat)) || 0;
-  const c = Cartesian3.fromDegrees(a.lon, a.lat, elev);
-  flyCinematic(viewer, { target: () => c, heading: CMath.toRadians(20), pitch: CMath.toRadians(-32), range: 6500 });
+  // the airport's ground height: far away nothing is loaded yet (and the globe is hidden under Google
+  // tiles), so start from the Terrarium height and refine from the drawn surface as it loads; aiming
+  // at a wrong height is what left the airport off-centre at the end of the flight
+  const carto = Cesium.Cartographic.fromDegrees(a.lon, a.lat);
+  let elev = scene.globe.show ? scene.globe.getHeight(carto) : undefined, frame = 0;
+  groundHeight(a.lon, a.lat, 12).then(h => { if (elev === undefined && Number.isFinite(h)) elev = h; }).catch(() => {});
+  const target = () => {
+    if (frame++ % 10 === 0) {
+      const h = scene.globe.show ? scene.globe.getHeight(carto) : scene.getHeight(carto, Cesium.HeightReference.CLAMP_TO_GROUND);
+      if (h !== undefined && Number.isFinite(h)) elev = h;
+    }
+    return Cartesian3.fromDegrees(a.lon, a.lat, elev ?? 0);
+  };
+  flyCinematic(viewer, { target, heading: CMath.toRadians(20), pitch: CMath.toRadians(-32), range: 6500 }).then(ok => {
+    if (!ok) return;
+    // detailed tiles keep arriving for a moment: if the ground there turns out higher or lower than
+    // what we aimed at, slide the camera by the difference so the airport stays in the middle
+    let aimed = elev ?? 0, n = 0, moved = false;
+    const cancel = () => { moved = true; };
+    viewer.canvas.addEventListener('pointerdown', cancel, { once: true });
+    viewer.canvas.addEventListener('wheel', cancel, { once: true, passive: true });
+    const tick = setInterval(() => {
+      if (moved || ++n > 12) { clearInterval(tick); return; }
+      const h = scene.globe.show ? scene.globe.getHeight(carto) : scene.getHeight(carto, Cesium.HeightReference.CLAMP_TO_GROUND);
+      if (h === undefined || !Number.isFinite(h) || Math.abs(h - aimed) < 5) return;
+      const cam = viewer.camera, up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(cam.positionWC, new Cartesian3());
+      cam.setView({ destination: Cartesian3.add(cam.positionWC, Cartesian3.multiplyByScalar(up, h - aimed, up), new Cartesian3()),
+        orientation: { heading: cam.heading, pitch: cam.pitch, roll: 0 } });
+      aimed = h;
+    }, 250);
+  });
 }
 
 let buildings = null, cars = null;

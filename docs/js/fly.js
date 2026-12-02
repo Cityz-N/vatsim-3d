@@ -2,7 +2,7 @@
 // (accelerating, then slowing down), zoom back in to the final view. Replaces Cesium's flyTo, whose path
 // swings the camera around on long trips.
 
-import { prefetchArea } from './prefetch.js?v=c7318df7b8';
+import { prefetchArea } from './prefetch.js?v=1d78acc179';
 
 const { Cartesian3, Cartographic, Math: CMath } = Cesium;
 const R = 6371008.8;
@@ -105,8 +105,18 @@ export function flyCinematic(viewer, { target, heading, pitch, range }) {
       }
       // never through the ground (hills / mountains): at least 30 m above the terrain
       const g = viewer.scene.globe.show ? viewer.scene.globe.getHeight(Cartographic.fromRadians(pos.lon, pos.lat)) : undefined;
-      if (g !== undefined && h < g + 30) h = g + 30;
-      cam.setView({ destination: Cartesian3.fromRadians(pos.lon, pos.lat, h), orientation: { heading: hd, pitch: p, roll: 0 } });
+      let lifted = false;
+      if (g !== undefined && h < g + 30) { h = g + 30; lifted = true; }
+      const dest = Cartesian3.fromRadians(pos.lon, pos.lat, h);
+      // lifted over a hill near the end: re-aim at the target so it still ends up in the middle of the screen
+      if (lifted && u > 0.6) {
+        const w = big ? smooth(0.68, 1, u) : ease(u);
+        const enu = Cesium.Matrix4.inverseTransformation(Cesium.Transforms.eastNorthUpToFixedFrame(dest), new Cesium.Matrix4());
+        const d = Cartesian3.normalize(Cesium.Matrix4.multiplyByPointAsVector(enu, Cartesian3.subtract(target(), dest, new Cartesian3()), new Cartesian3()), new Cartesian3());
+        hd = lerpAngle(hd, Math.atan2(d.x, d.y), w);
+        p = lerp(p, Math.asin(Math.max(-1, Math.min(1, d.z))), w);
+      }
+      cam.setView({ destination: dest, orientation: { heading: hd, pitch: p, roll: 0 } });
       if (u >= 1) stop(true);
     };
     active = { stop };
