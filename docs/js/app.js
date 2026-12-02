@@ -1,14 +1,15 @@
-import { CONFIG } from './config.js?v=cb6e0f6371';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=cb6e0f6371';
-import { enableGeoid } from './geoid.js?v=cb6e0f6371';
-import { loadManifest } from './models.js?v=cb6e0f6371';
-import { Traffic } from './traffic.js?v=cb6e0f6371';
-import { Buildings, setPerf } from './buildings.js?v=cb6e0f6371';
-import { Effects } from './effects.js?v=cb6e0f6371';
-import { flyCinematic, cancelFlight } from './fly.js?v=cb6e0f6371';
-import { Cars } from './cars.js?v=cb6e0f6371';
-import { warmWorld } from './prefetch.js?v=cb6e0f6371';
-import { RunwayLights } from './runwaylights.js?v=cb6e0f6371';
+import { CONFIG } from './config.js?v=641b92be31';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=641b92be31';
+import { enableGeoid } from './geoid.js?v=641b92be31';
+import { loadManifest } from './models.js?v=641b92be31';
+import { Traffic } from './traffic.js?v=641b92be31';
+import { Buildings, setPerf } from './buildings.js?v=641b92be31';
+import { Effects } from './effects.js?v=641b92be31';
+import { flyCinematic, cancelFlight } from './fly.js?v=641b92be31';
+import { Cars } from './cars.js?v=641b92be31';
+import { warmWorld } from './prefetch.js?v=641b92be31';
+import { RunwayLights } from './runwaylights.js?v=641b92be31';
+import { Cinematic } from './cinematic.js?v=641b92be31';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -680,7 +681,8 @@ setTimeout(() => $('hint').classList.add('gone'), 7000);
 
 // ---------------------------------------------------------------- selection + info panel
 let selected = null;
-let chase = false;
+let chase = false;                              // cinematic mode on
+const cinematic = new Cinematic(viewer, traffic);
 
 function renderInfo() {
   if (!selected) { $('info').hidden = true; placeTools(); updateDestPin(null); return; }
@@ -834,22 +836,17 @@ $('b-cockpit').onclick = () => {
   $('b-follow').classList.remove('on');
   setChase(!chase);
 };
+// Cinematic mode (the "chase" state): an automatic camera cutting between shots of the selected aircraft
 function setChase(on) {
+  if (on && !selected) on = false;
   if (on) cancelFlight();
   chase = on;
   $('b-cockpit').classList.toggle('on', on);
-  if (!on) viewer.camera.lookAtTransform(Matrix4.IDENTITY);
+  if (on) cinematic.start(selected); else { cinematic.stop(); viewer.camera.lookAtTransform(Matrix4.IDENTITY); }
 }
-scene.preRender.addEventListener(() => {
-  if (!chase || !selected) return;
-  const s = selected.vatsim;
-  const pos = selected.position.getValue(viewer.clock.currentTime);
-  if (!pos) return;
-  const snap = traffic.snapshot(s);
-  const range = Math.max(60, 3.2 * (s.model?.scale || 1) * 38);
-  const pitch = s.onGround ? -20 : -10;      // look down more on the ground, past the low-res horizon
-  viewer.camera.lookAt(pos, new HeadingPitchRange(CMath.toRadians(snap.hdg), CMath.toRadians(pitch), range));
-});
+// grabbing the map or zooming hands the camera back to you
+viewer.canvas.addEventListener('pointerdown', () => { if (chase) setChase(false); });
+viewer.canvas.addEventListener('wheel', () => { if (chase) setChase(false); }, { passive: true });
 
 // ---------------------------------------------------------------- search
 const q = $('q'), sug = $('suggest');
@@ -1083,4 +1080,4 @@ function savedView() {
   }
 })();
 
-window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE };   // handy in the console
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE, cinematic };   // handy in the console

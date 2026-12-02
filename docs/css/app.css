@@ -280,3 +280,9 @@ body.ui-hidden .tools { right: 16px !important; }
   .notice { top: auto; bottom: 12px; flex-wrap: wrap; }
   .notice .pill { width: 100%; }
 }
+
+/* cinematic mode: thin letterbox bars */
+body.cine::before, body.cine::after { content: ""; position: fixed; left: 0; right: 0; height: 7vh; background: #000; z-index: 1; pointer-events: none; animation: cine-in .6s ease-out; }
+body.cine::before { top: 0; }
+body.cine::after { bottom: 0; }
+@keyframes cine-in { from { height: 0; } }
