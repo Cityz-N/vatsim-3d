@@ -101,6 +101,23 @@ function wakeLetter(fp) {
   return m ? m[1] : null;
 }
 
+// GA types that are turbine-powered (sound like a turboprop, not a piston single)
+const GA_TURBINE = new Set(['C208', 'PC12', 'TBM7', 'TBM8', 'TBM9', 'KODI', 'PC6T', 'M600', 'P46T', 'EPIC']);
+
+/** Engine sound group for a flight plan: 'prop-s', 'prop-m', 'jet-s', 'jet-m' or 'heavy'. */
+export function soundClass(fp) {
+  const type = typeCode(fp);
+  const fam = TYPES[type]?.[0] || WAKE_FAMILY[wakeLetter(fp)] || (type ? null : 'ga');
+  if (fam === 'ga') return GA_TURBINE.has(type) ? 'prop-m' : 'prop-s';
+  if (fam === 'turboprop') return 'prop-m';
+  if (fam === 'bizjet') return 'jet-s';
+  if (fam === 'wide' || fam === 'quad') return 'heavy';
+  if (fam === 'narrow' || fam === 'regional') return 'jet-m';
+  // unknown code: guess from its shape (C1xx/PA/SR/DA… are light singles)
+  if (/^(C1\d\d|C2[01]\d|PA\d|SR2|DA[24]|BE3|BE[56]|M20|P28|AA5|RV|G1|AT[0-9]|C42)/.test(type)) return 'prop-s';
+  return 'jet-m';
+}
+
 /**
  * Returns { uri, scale, label } for a pilot.
  * airline = first three letters of the callsign when they look like an ICAO airline code.

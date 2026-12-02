@@ -5,10 +5,10 @@
 //    selection and camera tracking keep working, plus one point in a shared PointPrimitiveCollection;
 //  - only the nearest aircraft (within modelRangeKm, at most MAX_MODELS, plus the selected one) get
 //    model + label graphics attached. The near set is re-evaluated every NEAR_MS.
-import { CONFIG } from './config.js?v=641b92be31';
-import { resolveModel, typeCode } from './models.js?v=641b92be31';
-import { geoidHeight } from './geoid.js?v=641b92be31';
-import { groundHeight } from './terrain.js?v=641b92be31';
+import { CONFIG } from './config.js?v=4ac0146f80';
+import { resolveModel, typeCode } from './models.js?v=4ac0146f80';
+import { geoidHeight } from './geoid.js?v=4ac0146f80';
+import { groundHeight } from './terrain.js?v=4ac0146f80';
 
 const R = 6371008.8;
 const KT = 0.514444;
@@ -28,6 +28,8 @@ const { Cartesian3, Color, DistanceDisplayCondition, HeightReference, HeadingPit
         CallbackProperty, Math: CMath, LabelStyle, VerticalOrigin, Cartesian2 } = Cesium;
 
 const AIR = Color.fromCssColorString('#2f6fd6');
+// a JulianDate and the matching Date.now() (a recent anchor, so leap seconds since 1970 don't count)
+const EPOCH_MS = Date.now(), EPOCH = Cesium.JulianDate.fromDate(new Date(EPOCH_MS));
 const GND = Color.fromCssColorString('#7d8796');
 const wrap180 = a => ((a + 540) % 360) - 180;
 
@@ -74,6 +76,14 @@ export class Traffic {
 
   /** Server-time "now" (ms): the visitor's clock corrected by the measured skew. */
   now() { return Date.now() - this.skew; }
+
+  /** Server-time ms for a scene time (the viewer clock runs in real time). Everything drawn in one
+   *  frame (model, lights, camera) asks with the same time, so they all agree on where the aircraft is;
+   *  reading Date.now() in each callback made the aircraft jitter against a camera that moves with it. */
+  timeAt(time) {
+    if (!time) return this.now();
+    return EPOCH_MS + Cesium.JulianDate.secondsDifference(time, EPOCH) * 1000 - this.skew;
+  }
 
   start() {
     const tick = async () => {
@@ -278,7 +288,7 @@ export class Traffic {
     };
     s.groundAt = ground;
     const position = new CallbackProperty((time, result) => {
-      const [lat, lon, alt] = self.state(s, self.now());
+      const [lat, lon, alt] = self.state(s, self.timeAt(time));
       let a = alt + self.altOffset + (s.geoid || 0);         // + geoid height on Cesium/Google ground
       // Between updates the descent rate keeps being applied; at touchdown that would push the aircraft
       // tens of metres into the runway until the next update says "on ground". Never below the terrain.
@@ -292,7 +302,7 @@ export class Traffic {
       return Cartesian3.fromDegrees(lon, lat, a, undefined, result);
     }, false);
     const orientation = new CallbackProperty((time, result) => {
-      const [lat, lon, alt, hdg] = self.state(s, self.now());
+      const [lat, lon, alt, hdg] = self.state(s, self.timeAt(time));
       Cartesian3.fromDegrees(lon, lat, alt, undefined, scratch);
       hpr.heading = CMath.toRadians(hdg - 90);       // model nose is +X; Cesium heading 0 = east
       if (s.onGround || s.clamped) { hpr.pitch = 0; hpr.roll = 0; }      // rolling out / touched down

@@ -53,7 +53,7 @@ export class Cinematic {
     if (!P) return null;
     const P1 = e.position.getValue(Cesium.JulianDate.addSeconds(t, 1, new Cesium.JulianDate()));
     const vel = P1 ? Cartesian3.subtract(P1, P, new Cartesian3()) : new Cartesian3();
-    const hdg = CMath.toRadians(this.traffic.snapshot(s).hdg);
+    const hdg = CMath.toRadians(this.traffic.state(s, this.traffic.timeAt(t))[3]);   // same instant as the model
     const len = Math.max(20, (s.model?.scale || 1) * (s.model?.length || 38));
     return { P, vel, speed: Cartesian3.magnitude(vel), hdg, len, ground: !!s.onGround };
   }
