@@ -104,23 +104,29 @@ export class Clouds {
     this.viewer = viewer;
     this.col = viewer.scene.primitives.add(new Cesium.CloudCollection({ noiseDetail: 16, noiseOffset: Cartesian3.ZERO }));
     this.cells = new Map();           // "i/j" -> [clouds]
+    this.pool = [];                   // hidden clouds, ready for reuse
     this.brightness = 1;
     this._next = 0;
     viewer.scene.preUpdate.addEventListener(() => this.update());
   }
 
   setLight(night, warm) {
-    this.brightness = Math.max(0.06, 1 - 0.93 * night - 0.15 * warm);
-    this.warm = warm;
+    const b = Math.round(Math.max(0.06, 1 - 0.93 * night - 0.15 * warm) * 50) / 50;
+    const w = Math.round(warm * 50) / 50;
+    if (b === this.brightness && w === this.warm) return;  // only touch the clouds when it changes
+    this.brightness = b;
+    this.warm = w;
     for (const list of this.cells.values()) for (const c of list) this.shade(c);
   }
 
+  tint() {
+    const w = (this.warm || 0) * 0.6;
+    return new Cesium.Color(1, 1 - 0.25 * w, 1 - 0.45 * w, 1);
+  }
+
   shade(c) {
-    c.brightness = this.brightness;
-    if ('color' in c) {
-      const w = (this.warm || 0) * 0.6;
-      c.color = new Cesium.Color(1, 1 - 0.25 * w, 1 - 0.45 * w, 1);
-    }
+    if (c.brightness !== this.brightness) c.brightness = this.brightness;
+    if ('color' in c) c.color = this.tint();
   }
 
   update() {
@@ -150,23 +156,32 @@ export class Clouds {
         for (let p = 0; p < puffs; p++) {
           const x = (i + 0.2 + 0.6 * rand(i, j, 10 + p)) * CELL, y = (j + 0.2 + 0.6 * rand(i, j, 20 + p)) * CELL;
           const w = 1200 + rand(i, j, 30 + p) * 2200, h = w * (0.38 + rand(i, j, 40 + p) * 0.2);
-          const c = this.col.add({
+          list.push(this.place({
             position: Cartesian3.fromRadians(x / mLon, y / mLat, base + h * 0.5),
             scale: new Cesium.Cartesian2(w, h),
             // the cloud's own size (m), close to the billboard's so it fills it
             maximumSize: new Cartesian3(w * (0.85 + 0.15 * rand(i, j, 50 + p)), h * (0.85 + 0.15 * rand(i, j, 60 + p)), w * 0.6),
             slice: 0.36 + rand(i, j, 80 + p) * 0.2,
-          });
-          this.shade(c);
-          list.push(c);
+          }));
         }
       }
       this.cells.set(key, list);
     }
     for (const [key, list] of this.cells) {
       if (live.has(key)) continue;
-      for (const c of list) this.col.remove(c);
+      for (const c of list) { c.show = false; this.pool.push(c); }
       this.cells.delete(key);
     }
+  }
+
+  /** A cloud with these settings: a hidden one reused if possible. Clouds are never removed from the
+   *  collection: Cesium's CloudCollection crashes ("setting '_dirty'") when removed clouds were changed. */
+  place(o) {
+    const c = this.pool.pop();
+    if (!c) return this.col.add({ ...o, brightness: this.brightness, color: this.tint() });
+    c.position = o.position; c.scale = o.scale; c.maximumSize = o.maximumSize; c.slice = o.slice;
+    c.show = true;
+    this.shade(c);
+    return c;
   }
 }

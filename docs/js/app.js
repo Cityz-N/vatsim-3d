@@ -1,17 +1,17 @@
-import { CONFIG } from './config.js?v=2f7cd9790e';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=2f7cd9790e';
-import { enableGeoid } from './geoid.js?v=2f7cd9790e';
-import { loadManifest } from './models.js?v=2f7cd9790e';
-import { Traffic } from './traffic.js?v=2f7cd9790e';
-import { Buildings, setPerf } from './buildings.js?v=2f7cd9790e';
-import { Effects } from './effects.js?v=2f7cd9790e';
-import { flyCinematic, cancelFlight } from './fly.js?v=2f7cd9790e';
-import { Cars } from './cars.js?v=2f7cd9790e';
-import { warmWorld } from './prefetch.js?v=2f7cd9790e';
-import { RunwayLights } from './runwaylights.js?v=2f7cd9790e';
-import { Cinematic } from './cinematic.js?v=2f7cd9790e';
-import { Sounds } from './sounds.js?v=2f7cd9790e';
-import { Haze, Clouds } from './atmosphere.js?v=2f7cd9790e';
+import { CONFIG } from './config.js?v=97e27dbcbe';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=97e27dbcbe';
+import { enableGeoid } from './geoid.js?v=97e27dbcbe';
+import { loadManifest } from './models.js?v=97e27dbcbe';
+import { Traffic } from './traffic.js?v=97e27dbcbe';
+import { Buildings, setPerf } from './buildings.js?v=97e27dbcbe';
+import { Effects } from './effects.js?v=97e27dbcbe';
+import { flyCinematic, cancelFlight } from './fly.js?v=97e27dbcbe';
+import { Cars } from './cars.js?v=97e27dbcbe';
+import { warmWorld } from './prefetch.js?v=97e27dbcbe';
+import { RunwayLights } from './runwaylights.js?v=97e27dbcbe';
+import { Cinematic } from './cinematic.js?v=97e27dbcbe';
+import { Sounds } from './sounds.js?v=97e27dbcbe';
+import { Haze, Clouds } from './atmosphere.js?v=97e27dbcbe';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
