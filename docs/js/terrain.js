@@ -1,6 +1,6 @@
 // Account-free terrain: AWS Open Data "Terrarium" elevation tiles (Mapzen / Tilezen, public).
 // Heights are metres above mean sea level; aircraft altitudes are MSL too, so both stay consistent.
-import { geoidEnabled, geoidHeight } from './geoid.js?v=a8ca33e91e';
+import { geoidEnabled, geoidHeight } from './geoid.js?v=94bdf4d306';
 
 // Terrarium goes to zoom 15 (~4.8 m at the equator, finer where the source is: US 3-10 m, parts of Europe,
 // NZ...). High performance mode uses 15; the others 14 (~9.5 m, a quarter of the downloads).

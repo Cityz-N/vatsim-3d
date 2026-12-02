@@ -1,14 +1,14 @@
-import { CONFIG } from './config.js?v=a8ca33e91e';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=a8ca33e91e';
-import { enableGeoid } from './geoid.js?v=a8ca33e91e';
-import { loadManifest } from './models.js?v=a8ca33e91e';
-import { Traffic } from './traffic.js?v=a8ca33e91e';
-import { Buildings, setPerf } from './buildings.js?v=a8ca33e91e';
-import { Effects } from './effects.js?v=a8ca33e91e';
-import { flyCinematic, cancelFlight } from './fly.js?v=a8ca33e91e';
-import { Cars } from './cars.js?v=a8ca33e91e';
-import { warmWorld } from './prefetch.js?v=a8ca33e91e';
-import { RunwayLights } from './runwaylights.js?v=a8ca33e91e';
+import { CONFIG } from './config.js?v=94bdf4d306';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=94bdf4d306';
+import { enableGeoid } from './geoid.js?v=94bdf4d306';
+import { loadManifest } from './models.js?v=94bdf4d306';
+import { Traffic } from './traffic.js?v=94bdf4d306';
+import { Buildings, setPerf } from './buildings.js?v=94bdf4d306';
+import { Effects } from './effects.js?v=94bdf4d306';
+import { flyCinematic, cancelFlight } from './fly.js?v=94bdf4d306';
+import { Cars } from './cars.js?v=94bdf4d306';
+import { warmWorld } from './prefetch.js?v=94bdf4d306';
+import { RunwayLights } from './runwaylights.js?v=94bdf4d306';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -565,8 +565,10 @@ $('t-labels').onclick = () => {
 };
 // ---------------------------------------------------------------- performance modes
 const PERF_VIEW = {
-  low:    { res: 1.0,  sse: 2.2,  cache: 400,  models: 80,  fogSse: 2.0, gsse: 24 },
-  medium: { res: 1.25, sse: 1.7,  cache: 1000, models: 150, fogSse: 1.6, gsse: 20 },
+  // res: rendered pixels per CSS pixel (capped at the screen's real pixels). Low draws 0.75x, i.e. ~44 %
+  // fewer pixels than Medium: on a 100 %-scaled monitor Low used to render exactly like High.
+  low:    { res: 0.75, sse: 2.2,  cache: 400,  models: 80,  fogSse: 2.0, gsse: 24 },
+  medium: { res: 1.0,  sse: 1.7,  cache: 1000, models: 150, fogSse: 1.6, gsse: 20 },
   high:   { res: 1.5,  sse: 1.33, cache: (navigator.deviceMemory || 4) >= 8 ? 3000 : 1500, models: 250, fogSse: 1.2, gsse: 16 },
 };
 function autoPerf() {
@@ -576,6 +578,16 @@ function autoPerf() {
   return 'medium';
 }
 let perfMode = null;
+// the window moved to a screen with other scaling (or the zoom changed): re-apply the pixel ratio
+let lastDpr = window.devicePixelRatio || 1;
+window.addEventListener('resize', () => {
+  const dpr = window.devicePixelRatio || 1;
+  if (dpr === lastDpr || !perfMode) return;
+  lastDpr = dpr;
+  viewer.resolutionScale = Math.min(1, (PERF_VIEW[perfMode] || PERF_VIEW.medium).res / dpr);
+});
+// ?fps shows Cesium's frame-rate counter (to compare modes on your own machine)
+if (new URLSearchParams(location.search).has('fps')) scene.debugShowFramesPerSecond = true;
 function applyPerf(mode, rebuild = true) {
   const p = PERF_VIEW[mode] || PERF_VIEW.medium;
   perfMode = mode;
