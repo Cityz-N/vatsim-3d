@@ -2,6 +2,8 @@
 
 VATSIM 3D only displays data and assets made by others. Thank you to all of them.
 
+Source code: [github.com/Cityz-N/vatsim-3d](https://github.com/Cityz-N/vatsim-3d) · live site: [cityz-n.github.io/vatsim-3d](https://cityz-n.github.io/vatsim-3d/)
+
 | What | From | Licence / terms |
 |---|---|---|
 | Live traffic | [VATSIM](https://vatsim.net) data feed `data.vatsim.net/v3` | VATSIM data, displayed as published |
