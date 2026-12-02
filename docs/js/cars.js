@@ -6,7 +6,7 @@
 // lane offset, speed, phase) built once, and a vertex shader moves every car along its segment from the
 // clock. No per-car work in JavaScript per frame and no buffer re-uploads, however many cars there are.
 // (Each car loops along one road segment; with many cars per road it reads as continuous traffic.)
-import { PERF, LIGHT_EDGE, lightEdgeUniforms, EDGE_GLSL, edgeCode } from './buildings.js?v=ed4890ec12';
+import { PERF, LIGHT_EDGE, lightEdgeUniforms, EDGE_GLSL, edgeCode } from './buildings.js?v=2f7cd9790e';
 
 const { Cartesian3, Cartographic } = Cesium;
 

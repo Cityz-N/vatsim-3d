@@ -1,16 +1,17 @@
-import { CONFIG } from './config.js?v=ed4890ec12';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=ed4890ec12';
-import { enableGeoid } from './geoid.js?v=ed4890ec12';
-import { loadManifest } from './models.js?v=ed4890ec12';
-import { Traffic } from './traffic.js?v=ed4890ec12';
-import { Buildings, setPerf } from './buildings.js?v=ed4890ec12';
-import { Effects } from './effects.js?v=ed4890ec12';
-import { flyCinematic, cancelFlight } from './fly.js?v=ed4890ec12';
-import { Cars } from './cars.js?v=ed4890ec12';
-import { warmWorld } from './prefetch.js?v=ed4890ec12';
-import { RunwayLights } from './runwaylights.js?v=ed4890ec12';
-import { Cinematic } from './cinematic.js?v=ed4890ec12';
-import { Sounds } from './sounds.js?v=ed4890ec12';
+import { CONFIG } from './config.js?v=2f7cd9790e';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=2f7cd9790e';
+import { enableGeoid } from './geoid.js?v=2f7cd9790e';
+import { loadManifest } from './models.js?v=2f7cd9790e';
+import { Traffic } from './traffic.js?v=2f7cd9790e';
+import { Buildings, setPerf } from './buildings.js?v=2f7cd9790e';
+import { Effects } from './effects.js?v=2f7cd9790e';
+import { flyCinematic, cancelFlight } from './fly.js?v=2f7cd9790e';
+import { Cars } from './cars.js?v=2f7cd9790e';
+import { warmWorld } from './prefetch.js?v=2f7cd9790e';
+import { RunwayLights } from './runwaylights.js?v=2f7cd9790e';
+import { Cinematic } from './cinematic.js?v=2f7cd9790e';
+import { Sounds } from './sounds.js?v=2f7cd9790e';
+import { Haze, Clouds } from './atmosphere.js?v=2f7cd9790e';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -78,6 +79,9 @@ scene.globe.preloadSiblings = true;          // neighbours load before they scro
 scene.globe.loadingDescendantLimit = 40;
 scene.fog.density = 1.0e-4;
 scene.fog.screenSpaceErrorFactor = 1.2;      // default 2: fog was lowering far-distance detail a lot
+// haze that blends the distant ground into the sky, and cumulus clouds around the camera
+const haze = new Haze(viewer);
+const clouds = new Clouds(viewer);
 viewer.useBrowserRecommendedResolution = false;               // render at the screen's real pixels
 viewer.resolutionScale = Math.min(1, 1.5 / (window.devicePixelRatio || 1));   // but cap at 1.5x
 
@@ -172,6 +176,8 @@ function updateLight() {
   if (buildings) buildings.setNight(night);
   if (cars) cars.setNight(night);
   if (runwayLights) runwayLights.setNight(night);
+  haze.setLight(night, warm, dawn);
+  clouds.setLight(night, warm);
   if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;
   if (googleTiles) {
     const u = (k, v) => GOOGLE_GRADE.setUniform(k, v);
@@ -197,8 +203,6 @@ function updateLight() {
   }
   g.enableLighting = false;
   scene.light = camLight;
-  // night haze: the far ground melts into the dark sky (hides where detail and lights stop)
-  scene.fog.density = 1.5e-4 * (1 + 1.2 * night);
   const tint = dawn ? C_DAWN : C_DUSK;
   const col = Cesium.Color.lerp(Cesium.Color.WHITE, tint, warm * 0.9, new Cesium.Color());
   Cesium.Color.lerp(col, C_NIGHT, night, col);
@@ -1121,4 +1125,4 @@ function savedView() {
   }
 })();
 
-window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE, cinematic, sounds };   // handy in the console
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE, cinematic, sounds, haze, clouds };   // handy in the console
