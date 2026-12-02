@@ -2,7 +2,7 @@
 // (accelerating, then slowing down), zoom back in to the final view. Replaces Cesium's flyTo, whose path
 // swings the camera around on long trips.
 
-import { prefetchArea } from './prefetch.js?v=94bdf4d306';
+import { prefetchArea } from './prefetch.js?v=c7318df7b8';
 
 const { Cartesian3, Cartographic, Math: CMath } = Cesium;
 const R = 6371008.8;
@@ -66,7 +66,6 @@ export function flyCinematic(viewer, { target, heading, pitch, range }) {
   // how high to go: enough to see both ends; capped so the other side of the world is ~9,000 km up
   const peak = Math.max(h0, h1, Math.min(9e6, dist * 0.55));
   const duration = Math.min(8, Math.max(1.6, 1.6 + 1.25 * Math.log2(1 + dist / 40000))) * 1000;
-  const travel = bearing(start, end0);
   const big = dist > 15000;                                            // short hops skip the top-down phase
 
   return new Promise(resolve => {
@@ -94,12 +93,12 @@ export function flyCinematic(viewer, { target, heading, pitch, range }) {
       } else {
         h = Math.exp(lerp(Math.log(h0), Math.log(Math.max(50, end.height)), ease(u)));
       }
-      // orientation: tilt to top-down with travel direction up, then into the final view
+      // orientation: tilt to top-down with north up (a map-like view while travelling), then into the final view
       let hd, p;
       if (big) {
         const toTop = smooth(0, 0.3, u), fromTop = smooth(0.68, 1, u);
         p = u < 0.5 ? lerp(p0, -CMath.PI_OVER_TWO + 0.001, toTop) : lerp(-CMath.PI_OVER_TWO + 0.001, pitch, fromTop);
-        hd = u < 0.5 ? lerpAngle(hd0, travel, toTop) : lerpAngle(travel, heading, fromTop);
+        hd = u < 0.5 ? lerpAngle(hd0, 0, toTop) : lerpAngle(0, heading, fromTop);
       } else {
         p = lerp(p0, pitch, ease(u));
         hd = lerpAngle(hd0, heading, ease(u));

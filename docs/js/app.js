@@ -1,14 +1,14 @@
-import { CONFIG } from './config.js?v=94bdf4d306';
-import { createTerrain, setTerrainMaxZ } from './terrain.js?v=94bdf4d306';
-import { enableGeoid } from './geoid.js?v=94bdf4d306';
-import { loadManifest } from './models.js?v=94bdf4d306';
-import { Traffic } from './traffic.js?v=94bdf4d306';
-import { Buildings, setPerf } from './buildings.js?v=94bdf4d306';
-import { Effects } from './effects.js?v=94bdf4d306';
-import { flyCinematic, cancelFlight } from './fly.js?v=94bdf4d306';
-import { Cars } from './cars.js?v=94bdf4d306';
-import { warmWorld } from './prefetch.js?v=94bdf4d306';
-import { RunwayLights } from './runwaylights.js?v=94bdf4d306';
+import { CONFIG } from './config.js?v=c7318df7b8';
+import { createTerrain, setTerrainMaxZ } from './terrain.js?v=c7318df7b8';
+import { enableGeoid } from './geoid.js?v=c7318df7b8';
+import { loadManifest } from './models.js?v=c7318df7b8';
+import { Traffic } from './traffic.js?v=c7318df7b8';
+import { Buildings, setPerf } from './buildings.js?v=c7318df7b8';
+import { Effects } from './effects.js?v=c7318df7b8';
+import { flyCinematic, cancelFlight } from './fly.js?v=c7318df7b8';
+import { Cars } from './cars.js?v=c7318df7b8';
+import { warmWorld } from './prefetch.js?v=c7318df7b8';
+import { RunwayLights } from './runwaylights.js?v=c7318df7b8';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -782,8 +782,9 @@ $('b-follow').onclick = () => {
   cancelFlight();
   setChase(false);
   const on = viewer.trackedEntity !== selected;
-  viewer.trackedEntity = on ? selected : undefined;
-  $('b-follow').classList.toggle('on', on);
+  if (on) { flyToAircraft(selected); return; }    // glide into the default follow view, then track
+  viewer.trackedEntity = undefined;
+  $('b-follow').classList.remove('on');
 };
 $('b-cockpit').onclick = () => {
   if (!selected) return;
@@ -885,13 +886,25 @@ function flyToAircraft(entity) {
   viewer.trackedEntity = undefined;
   setChase(false);
   const s = entity.vatsim;
-  const range = Math.max(250, 24 * (s.model?.scale || 1) * (s.model?.length || 38));
-  // end slightly behind and to the left of the aircraft, looking the way it flies
-  const heading = CMath.toRadians(traffic.snapshot(s).hdg + 25);
+  const range = Math.max(120, 5 * (s.model?.scale || 1) * (s.model?.length || 38));   // ~5 aircraft lengths
+  // the default follow view: behind the aircraft, three-quarters from the left (camera looking 45° right
+  // of its track), slightly looking down
+  const heading = CMath.toRadians(traffic.snapshot(s).hdg + 45);
   flyCinematic(viewer, {
     target: () => entity.position.getValue(viewer.clock.currentTime),
-    heading, pitch: CMath.toRadians(s.onGround ? -22 : -14), range,
-  }).then(ok => { if (ok && selected === entity && !chase) { viewer.trackedEntity = entity; $('b-follow').classList.add('on'); } });
+    heading, pitch: CMath.toRadians(s.onGround ? -15 : -10), range,
+  }).then(ok => {
+    if (!ok || selected !== entity || chase) return;
+    // keep the view the flight ended on: Cesium's tracking otherwise jumps to its own default
+    // (north, 45° down). viewFrom = camera offset from the aircraft in its east-north-up frame.
+    const p = entity.position.getValue(viewer.clock.currentTime);
+    if (p) {
+      const toEnu = Cesium.Matrix4.inverseTransformation(Cesium.Transforms.eastNorthUpToFixedFrame(p), new Cesium.Matrix4());
+      entity.viewFrom = Cesium.Matrix4.multiplyByPoint(toEnu, viewer.camera.positionWC, new Cartesian3());
+    }
+    viewer.trackedEntity = entity;
+    $('b-follow').classList.add('on');
+  });
 }
 
 function flyToAirport(a) {

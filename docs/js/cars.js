@@ -6,7 +6,7 @@
 // lane offset, speed, phase) built once, and a vertex shader moves every car along its segment from the
 // clock. No per-car work in JavaScript per frame and no buffer re-uploads, however many cars there are.
 // (Each car loops along one road segment; with many cars per road it reads as continuous traffic.)
-import { PERF } from './buildings.js?v=94bdf4d306';
+import { PERF } from './buildings.js?v=c7318df7b8';
 
 const { Cartesian3, Cartographic } = Cesium;
 
@@ -35,14 +35,16 @@ function leftHand(lat, lon) {
 
 // one shared appearance; the clock comes in through a material uniform (Cesium binds material uniforms
 // to the whole program, so the vertex shader can declare and use it too)
-let _app = null, _mat = null, _timeName = null;
+let _app = null, _mat = null, _timeName = null, _nightName = null;
 function appearance() {
   if (_app) return _app;
   _mat = new Cesium.Material({ fabric: {
-    uniforms: { u_carTime: 0 },
+    uniforms: { u_carTime: 0, u_carNight: 1 },
     source: 'czm_material czm_getMaterial(czm_materialInput i) { return czm_getDefaultMaterial(i); }',
   } });
-  _timeName = Object.keys(_mat._uniforms)[0] || 'u_carTime_0';     // Cesium adds a suffix
+  const names = Object.keys(_mat._uniforms);                       // Cesium adds a suffix to each name
+  _timeName = names.find(k => k.startsWith('u_carTime')) || 'u_carTime_0';
+  _nightName = names.find(k => k.startsWith('u_carNight')) || 'u_carNight_1';
   _app = new Cesium.Appearance({
     material: _mat,
     translucent: false,
@@ -56,6 +58,7 @@ function appearance() {
       in vec2 motion;    // laps per second, phase
       in float batchId;
       uniform float ${_timeName};
+      uniform float ${_nightName};      // 0 day ... 1 night
       out vec4 v_col;
       out float v_core;
       void main() {
@@ -66,10 +69,13 @@ function appearance() {
         float dist = length(p.xyz);
         // white when coming towards the camera, red when going away
         bool away = dot(segv.xyz * offv.w, p.xyz) > 0.0;
-        vec3 c = away ? vec3(1.0, 0.165, 0.10) : vec3(1.0, 0.957, 0.863);
-        float scale = mix(1.5, 0.45, clamp((dist - 250.0) / 14750.0, 0.0, 1.0));
+        float night = ${_nightName};
+        // daylight: only ~30 % of the cars, dim white (sunlit cars / daytime running lights)
+        if (fract(motion.y * 91.7) > mix(0.3, 1.0, night)) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+        vec3 c = mix(vec3(0.93, 0.93, 0.9), away ? vec3(1.0, 0.165, 0.10) : vec3(1.0, 0.957, 0.863), night);
+        float scale = mix(1.5, 0.45, clamp((dist - 250.0) / 14750.0, 0.0, 1.0)) * mix(0.75, 1.0, night);
         float fade = 1.0 - clamp((dist - 12000.0) / 30000.0, 0.0, 1.0);
-        v_col = vec4(c, fade);
+        v_col = vec4(c, fade * mix(0.45, 1.0, night));
         v_core = 2.6 / (2.6 + 2.8);                       // core / (core + glow)
         gl_PointSize = (2.6 + 2.8) * scale * czm_pixelRatio;
         gl_Position = czm_modelViewProjectionRelativeToEye * p;
@@ -158,9 +164,12 @@ export class Cars {
   get count() { let n = 0; for (const p of this.tiles.values()) if (p) n += p._cars || 0; return n; }
 
   update() {
-    const want = this.night > 0.15 ? (PERF.cars || 0) : 0;
+    const want = PERF.cars || 0;                   // day and night (the shader thins and dims them by day)
     this.col.show = want > 0;
-    if (_mat) _mat.uniforms.u_carTime = (performance.now() / 1000) % 20000;
+    if (_mat) {
+      _mat.uniforms.u_carTime = (performance.now() / 1000) % 20000;
+      _mat.uniforms.u_carNight = Math.min(1, Math.max(0, (this.night - 0.1) / 0.4));
+    }
     if (!want) return;
     const now = performance.now();
     if (now < this._check) return;

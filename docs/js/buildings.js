@@ -1,8 +1,8 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=94bdf4d306';
-import { setVectorTilesUrl } from './prefetch.js?v=94bdf4d306';
+import { loadTile as loadTerrainTile } from './terrain.js?v=c7318df7b8';
+import { setVectorTilesUrl } from './prefetch.js?v=c7318df7b8';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -290,7 +290,8 @@ export class Buildings {
 
   update() {
     const lightsWanted = (this.night || 0) > 0.12;
-    if ((!this.enabled && !lightsWanted) || !this.url || (!this.viewer.scene.globe.show && !this.lightsOnly)) return;
+    const lanesWanted = lightsWanted || (PERF.cars || 0) > 0;      // daytime cars need the road lanes too
+    if ((!this.enabled && !lanesWanted) || !this.url || (!this.viewer.scene.globe.show && !this.lightsOnly)) return;
     const cam = this.viewer.camera.positionCartographic;
     const ground = (this.viewer.scene.globe.show && this.viewer.scene.globe.getHeight(cam)) || 0;
     const agl = cam.height - ground;
@@ -313,7 +314,7 @@ export class Buildings {
     if (agl >= SHOW_BELOW_M) return;
 
     const { lon, lat } = this.focus();
-    if (lightsWanted) this.updateLights(lon, lat);
+    if (lanesWanted) this.updateLights(lon, lat);
     if (!this.enabled) return;
     const fx = (lon + 180) / 360 * N;
     const r = lat * Math.PI / 180;
