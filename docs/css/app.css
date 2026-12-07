@@ -239,6 +239,14 @@ body.ui-hidden .tools { right: 16px !important; }
 .lm-sep { height: 1px; background: rgba(15, 42, 74, .1); margin: 8px 4px; }
 .ion-box { padding: 0 8px 6px; }
 .ion-note.ion-intro { margin: 0 0 8px; }
+.ion-switch { display: flex; gap: 6px; margin-bottom: 8px; }
+.ion-switch[hidden] { display: none; }
+.light-menu .ion-switch button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 7px 4px;
+                                 border-radius: 10px; border: 1px solid rgba(61, 134, 255, .22); background: rgba(61, 134, 255, .06); }
+.light-menu .ion-switch button b { font-size: 12.5px; }
+.light-menu .ion-switch button span { font-size: 10.5px; }
+.light-menu .ion-switch button.on { background: var(--grad); border-color: transparent; color: #fff; }
+.light-menu .ion-switch button.on b, .light-menu .ion-switch button.on span { color: #fff; }
 #ion-token { width: 100%; height: 34px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(15, 42, 74, .14);
              background: rgba(255, 255, 255, .8); font: inherit; font-size: 12.5px; color: var(--ink); outline: none; }
 #ion-token:focus { border-color: var(--sky-2); }

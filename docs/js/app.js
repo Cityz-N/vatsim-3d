@@ -1,17 +1,17 @@
-import { CONFIG } from './config.js?v=38940d8bc5';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=38940d8bc5';
-import { enableGeoid } from './geoid.js?v=38940d8bc5';
-import { loadManifest } from './models.js?v=38940d8bc5';
-import { Traffic } from './traffic.js?v=38940d8bc5';
-import { Buildings, setPerf } from './buildings.js?v=38940d8bc5';
-import { Effects } from './effects.js?v=38940d8bc5';
-import { flyCinematic, cancelFlight } from './fly.js?v=38940d8bc5';
-import { Cars } from './cars.js?v=38940d8bc5';
-import { RunwayLights } from './runwaylights.js?v=38940d8bc5';
-import { VectorMapProvider, SolidColorProvider, MAP_WATER } from './vectormap.js?v=38940d8bc5';
-import { Cinematic } from './cinematic.js?v=38940d8bc5';
-import { Sounds } from './sounds.js?v=38940d8bc5';
-import { Haze, Clouds } from './atmosphere.js?v=38940d8bc5';
+import { CONFIG } from './config.js?v=28cde571cc';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=28cde571cc';
+import { enableGeoid } from './geoid.js?v=28cde571cc';
+import { loadManifest } from './models.js?v=28cde571cc';
+import { Traffic } from './traffic.js?v=28cde571cc';
+import { Buildings, setPerf } from './buildings.js?v=28cde571cc';
+import { Effects } from './effects.js?v=28cde571cc';
+import { flyCinematic, cancelFlight } from './fly.js?v=28cde571cc';
+import { Cars } from './cars.js?v=28cde571cc';
+import { RunwayLights } from './runwaylights.js?v=28cde571cc';
+import { VectorMapProvider, SolidColorProvider, MAP_WATER } from './vectormap.js?v=28cde571cc';
+import { Cinematic } from './cinematic.js?v=28cde571cc';
+import { Sounds } from './sounds.js?v=28cde571cc';
+import { Haze, Clouds } from './atmosphere.js?v=28cde571cc';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -318,8 +318,26 @@ $('ion-clear').onclick = e => {
 };
 $('ion-token').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('ion-save').click(); });
 // Two looks only: the light free view (vector map, planes), or Google photorealistic 3D with the
-// visitor's own Cesium ion token (with the performance modes). ionMode 'off' is a hidden switch that
-// keeps a saved token unused (for testing without spending quota).
+// visitor's own Cesium ion token (with the performance modes). With a token saved, the switch in the
+// gear menu goes between them (ionMode 'off' = free view, token kept).
+function showViewSwitch(active) {
+  const token = new URLSearchParams(location.search).get('ion') || load('ionToken', '') || CONFIG.cesiumIonToken;
+  $('ion-switch').hidden = !token;
+  document.querySelectorAll('#ion-switch [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === active));
+}
+document.querySelectorAll('#ion-switch [data-view]').forEach(b => {
+  b.onclick = e => {
+    e.stopPropagation();
+    if (b.dataset.view === 'free') {
+      if (load('ionMode', '') === 'off') return;             // (also stops retrying a token that failed)
+      store('ionMode', 'off');
+    } else {
+      if (b.classList.contains('on')) return;
+      try { localStorage.removeItem('vatsim3d.ionMode'); } catch { /* ignore */ }
+    }
+    location.reload();                                       // the ground source is chosen at startup
+  };
+});
 
 let mapLayer = null;
 function addMapLayer() {
@@ -337,7 +355,7 @@ async function setupGround() {
   // a visitor's own token (gear menu, stored in this browser only), a ?ion= link, or the site config
   const token = params.get('ion') || load('ionToken', '') || CONFIG.cesiumIonToken;
   if (token && load('ionMode', '') === 'off') {
-    ionStatus('', 'Paused: your token is saved but not used.');
+    ionStatus('', 'Free view. Your token stays saved: pick Google 3D above to switch back.');
   } else if (token) {
     try {
       Cesium.Ion.defaultAccessToken = token;
@@ -1041,6 +1059,7 @@ function savedView() {
     orientation: { heading: 0, pitch: CMath.toRadians(-35), roll: 0 },
   });
   const mode = await setupGround();
+  showViewSwitch(mode === 'google' ? 'google' : 'free');
   document.body.dataset.ground = mode;
   $('t-bldg').hidden = true;
   if (mode === 'google') {

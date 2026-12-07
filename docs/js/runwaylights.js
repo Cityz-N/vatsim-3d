@@ -11,8 +11,8 @@
 //  - PAPI on the left at 300 m: red / white by the angle the camera sees it from
 // Most of these are directional, so every light has a colour per direction (or none), and each runway
 // shows the set facing the end the camera is nearer to.
-import { groundHeight } from './terrain.js?v=38940d8bc5';
-import { geoidHeight } from './geoid.js?v=38940d8bc5';
+import { groundHeight } from './terrain.js?v=28cde571cc';
+import { geoidHeight } from './geoid.js?v=28cde571cc';
 
 const CSV_URLS = [
   'https://davidmegginson.github.io/ourairports-data/runways.csv',
