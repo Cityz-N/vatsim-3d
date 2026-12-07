@@ -1,17 +1,17 @@
-import { CONFIG } from './config.js?v=97e27dbcbe';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=97e27dbcbe';
-import { enableGeoid } from './geoid.js?v=97e27dbcbe';
-import { loadManifest } from './models.js?v=97e27dbcbe';
-import { Traffic } from './traffic.js?v=97e27dbcbe';
-import { Buildings, setPerf } from './buildings.js?v=97e27dbcbe';
-import { Effects } from './effects.js?v=97e27dbcbe';
-import { flyCinematic, cancelFlight } from './fly.js?v=97e27dbcbe';
-import { Cars } from './cars.js?v=97e27dbcbe';
-import { warmWorld } from './prefetch.js?v=97e27dbcbe';
-import { RunwayLights } from './runwaylights.js?v=97e27dbcbe';
-import { Cinematic } from './cinematic.js?v=97e27dbcbe';
-import { Sounds } from './sounds.js?v=97e27dbcbe';
-import { Haze, Clouds } from './atmosphere.js?v=97e27dbcbe';
+import { CONFIG } from './config.js?v=38940d8bc5';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=38940d8bc5';
+import { enableGeoid } from './geoid.js?v=38940d8bc5';
+import { loadManifest } from './models.js?v=38940d8bc5';
+import { Traffic } from './traffic.js?v=38940d8bc5';
+import { Buildings, setPerf } from './buildings.js?v=38940d8bc5';
+import { Effects } from './effects.js?v=38940d8bc5';
+import { flyCinematic, cancelFlight } from './fly.js?v=38940d8bc5';
+import { Cars } from './cars.js?v=38940d8bc5';
+import { RunwayLights } from './runwaylights.js?v=38940d8bc5';
+import { VectorMapProvider, SolidColorProvider, MAP_WATER } from './vectormap.js?v=38940d8bc5';
+import { Cinematic } from './cinematic.js?v=38940d8bc5';
+import { Sounds } from './sounds.js?v=38940d8bc5';
+import { Haze, Clouds } from './atmosphere.js?v=38940d8bc5';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -79,9 +79,9 @@ scene.globe.preloadSiblings = true;          // neighbours load before they scro
 scene.globe.loadingDescendantLimit = 40;
 scene.fog.density = 1.0e-4;
 scene.fog.screenSpaceErrorFactor = 1.2;      // default 2: fog was lowering far-distance detail a lot
-// haze that blends the distant ground into the sky, and cumulus clouds around the camera
-const haze = new Haze(viewer);
-const clouds = new Clouds(viewer);
+// haze that blends the distant ground into the sky, and cumulus clouds around the camera (Google 3D only;
+// the free view stays light)
+let haze = null, clouds = null;
 viewer.useBrowserRecommendedResolution = false;               // render at the screen's real pixels
 viewer.resolutionScale = Math.min(1, 1.5 / (window.devicePixelRatio || 1));   // but cap at 1.5x
 
@@ -176,8 +176,8 @@ function updateLight() {
   if (buildings) buildings.setNight(night);
   if (cars) cars.setNight(night);
   if (runwayLights) runwayLights.setNight(night);
-  haze.setLight(night, warm, dawn);
-  clouds.setLight(night, warm);
+  if (haze) haze.setLight(night, warm, dawn);
+  if (clouds) clouds.setLight(night, warm);
   if (scene.atmosphere) scene.atmosphere.dynamicLighting = ATM.NONE;
   if (googleTiles) {
     const u = (k, v) => GOOGLE_GRADE.setUniform(k, v);
@@ -308,6 +308,7 @@ $('ion-save').onclick = e => {
   const v = $('ion-token').value.trim();
   if (!v || v.startsWith('•')) return;
   store('ionToken', v);
+  try { localStorage.removeItem('vatsim3d.ionMode'); } catch { /* ignore */ }
   location.reload();                               // the ground source is chosen at startup
 };
 $('ion-clear').onclick = e => {
@@ -316,25 +317,28 @@ $('ion-clear').onclick = e => {
   location.reload();
 };
 $('ion-token').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('ion-save').click(); });
-document.querySelectorAll('input[name="ion-mode"]').forEach(r => {
-  r.checked = r.value === load('ionMode', 'google');
-  r.addEventListener('click', e => e.stopPropagation());
-  r.addEventListener('change', () => {
-    store('ionMode', r.value);
-    if (load('ionToken', '')) location.reload();             // switch now if a token is saved
-  });
-});
+// Two looks only: the light free view (vector map, planes), or Google photorealistic 3D with the
+// visitor's own Cesium ion token (with the performance modes). ionMode 'off' is a hidden switch that
+// keeps a saved token unused (for testing without spending quota).
 
-let usingWorldTerrain = false;
+let mapLayer = null;
+function addMapLayer() {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  const old = mapLayer;
+  mapLayer = viewer.imageryLayers.addImageryProvider(new VectorMapProvider(theme), 0);
+  if (old) viewer.imageryLayers.remove(old, true);
+  dayLayer = mapLayer;                                       // graded by the lighting like the old imagery
+  scene.globe.baseColor = Cesium.Color.fromCssColorString(MAP_WATER[theme]);
+  updateLight();
+}
+
 async function setupGround() {
   const params = new URLSearchParams(location.search);
   // a visitor's own token (gear menu, stored in this browser only), a ?ion= link, or the site config
   const token = params.get('ion') || load('ionToken', '') || CONFIG.cesiumIonToken;
-  const ionMode = load('ionMode', 'google');                 // 'google' or 'terrain'
-  let worldTerrain = null;
-  if (token && ionMode === 'off') {
-    ionStatus('', load('ionToken', '') ? 'Paused: your token is saved but not used. Pick a mode above to switch back.' : '');
-  } else if (token && ionMode === 'google') {
+  if (token && load('ionMode', '') === 'off') {
+    ionStatus('', 'Paused: your token is saved but not used.');
+  } else if (token) {
     try {
       Cesium.Ion.defaultAccessToken = token;
       const tiles = await Cesium.createGooglePhotorealistic3DTileset();
@@ -344,6 +348,7 @@ async function setupGround() {
       scene.primitives.add(tiles);
       updateLight();
       scene.globe.show = false;
+      scene.terrainProvider = createTerrain();               // (hidden globe; heights come from terrain.js)
       ionStatus('ok', 'Active: Google photorealistic 3D, using your token.');
       return 'google';
     } catch (e) {
@@ -351,47 +356,19 @@ async function setupGround() {
       scene.globe.show = true;
       ionStatus('bad', 'That token did not work (wrong, expired or quota used up). Showing the free view.');
     }
-  } else if (token && ionMode === 'terrain') {
-    try {
-      Cesium.Ion.defaultAccessToken = token;
-      worldTerrain = await Cesium.CesiumTerrainProvider.fromIonAssetId(1);   // Cesium World Terrain
-      await enableGeoid();                                   // our scenery heights must match it
-      ionStatus('ok', 'Active: Cesium World Terrain with our scenery, using your token.');
-    } catch (e) {
-      console.warn('Cesium World Terrain unavailable, falling back', e);
-      worldTerrain = null;
-      ionStatus('bad', 'That token did not work (wrong, expired or quota used up). Showing the free view.');
-    }
   }
-  dayLayer = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    maximumLevel: 19,
-    credit: 'Imagery: Esri, Maxar, Earthstar Geographics, GIS User Community',
-  }));
-  // city lights on the night side (real day/night mode only): NASA GIBS VIIRS, no key
-  nightLayer = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
-    url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',
-    maximumLevel: 8,
-    credit: 'Night lights: NASA Black Marble 2016 / GIBS',
-  }));
-  nightLayer.dayAlpha = 0.0;
-  nightLayer.nightAlpha = 0.7;            // the source is low-res; full strength looks blown out up close
-  nightLayer.brightness = 0.85;
-  nightLayer.show = false;
+  // free view: vector map draped on a light terrain, nothing else
+  addMapLayer();
   // colour grading overlays (solid colour, alpha driven by the lighting phase): warm for golden hour /
-  // dusk / dawn, deep blue for night. SVG data URIs, no canvas.
-  const solid = hex => `data:image/svg+xml;base64,${btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="${hex}"/></svg>`)}`;
-  try {
-    warmLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#ff8a3d')));
-    pinkLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#ff7fa8')));
-    blueLayer = viewer.imageryLayers.addImageryProvider(await Cesium.SingleTileImageryProvider.fromUrl(solid('#061733')));
-    warmLayer.show = pinkLayer.show = blueLayer.show = false;
-  } catch (e) { console.warn('grading layers', e); }
-  scene.terrainProvider = worldTerrain || createTerrain();
-  usingWorldTerrain = !!worldTerrain;
+  // dusk / dawn, deep blue for night.
+  warmLayer = viewer.imageryLayers.addImageryProvider(new SolidColorProvider('#ff8a3d'));
+  pinkLayer = viewer.imageryLayers.addImageryProvider(new SolidColorProvider('#ff7fa8'));
+  blueLayer = viewer.imageryLayers.addImageryProvider(new SolidColorProvider('#061733'));
+  warmLayer.show = pinkLayer.show = blueLayer.show = false;
+  setTerrainMaxZ(13);
+  scene.terrainProvider = createTerrain();
   return 'open';
 }
-
 // ---------------------------------------------------------------- airports (VATSpy data)
 let airports = [];
 const aptByIcao = new Map();
@@ -428,6 +405,7 @@ function setTheme(t) {
   document.documentElement.dataset.theme = t;
   $('t-theme').classList.toggle('on', t === 'dark');
   store('theme', t);
+  if (mapLayer) addMapLayer();                     // the free view's map has a light and a dark style
 }
 function setPanels(show) {
   document.body.classList.toggle('ui-hidden', !show);
@@ -657,6 +635,8 @@ const PERF_VIEW = {
   low:    { res: 0.75, sse: 2.2,  cache: 400,  models: 80,  fogSse: 2.0, gsse: 24 },
   medium: { res: 1.0,  sse: 1.7,  cache: 1000, models: 150, fogSse: 1.6, gsse: 20 },
   high:   { res: 1.5,  sse: 1.33, cache: (navigator.deviceMemory || 4) >= 8 ? 3000 : 1500, models: 250, fogSse: 1.2, gsse: 16 },
+  // the free view has a single setting: flat map, screen resolution, a moderate number of models
+  lite:   { res: 1.0,  sse: 2.0,  cache: 600,  models: 150, fogSse: 2.0, gsse: 24 },
 };
 function autoPerf() {
   const mobile = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
@@ -686,7 +666,7 @@ function applyPerf(mode, rebuild = true) {
   traffic.maxModels = p.models;
   traffic.updateNear();
   setPerf(mode);
-  setTerrainMaxZ(mode === 'high' ? 15 : 14);     // finest Terrarium detail on High only (4x the tiles)
+  setTerrainMaxZ(mode === 'lite' ? 13 : mode === 'high' ? 15 : 14);   // finest Terrarium detail on High only
   if (rebuild && buildings) buildings.reset();
   document.querySelectorAll('#perf-menu [data-perf]').forEach(b => b.classList.toggle('on', b.dataset.perf === mode));
   $('t-perf').title = `Performance: ${mode}`;
@@ -1062,35 +1042,30 @@ function savedView() {
   });
   const mode = await setupGround();
   document.body.dataset.ground = mode;
-  {
+  $('t-bldg').hidden = true;
+  if (mode === 'google') {
     const stored = load('perf', null);
     applyPerf(['low', 'medium', 'high'].includes(stored) ? stored : autoPerf(), false);
+  } else {
+    applyPerf('lite', false);                // the free view: one light setting, no modes
+    $('perf-modes').hidden = true;
   }
   applyLight();
-  if (mode === 'open') {                     // Google photoreal tiles already contain buildings
-    buildings = new Buildings(viewer);
-    cars = new Cars(viewer, buildings);
-    $('t-bldg').onclick = () => {
-      buildings.setEnabled(!buildings.enabled);
-      $('t-bldg').classList.toggle('on', buildings.enabled);
-    };
-  } else {
-    // Google tiles have their own buildings: only street lights and car lights are added on top
+  if (mode === 'google') {
+    // Google tiles have their own buildings: street lights, car lights, runway lights, haze and clouds on top
     buildings = new Buildings(viewer, { lightsOnly: true });
     cars = new Cars(viewer, buildings);
-    $('t-bldg').hidden = true;
+    runwayLights = new RunwayLights(viewer, {
+      lift: 3,
+      focus: () => buildings.focus(),
+      onReady: () => buildings.useExternalRunways(),
+    });
+    haze = new Haze(viewer);
+    clouds = new Clouds(viewer);
   }
-  // runway lighting from real runway ends (OurAirports), both ground modes
-  runwayLights = new RunwayLights(viewer, {
-    lift: mode === 'open' ? 0 : 3,
-    focus: () => buildings.focus(),
-    onReady: () => buildings.useExternalRunways(),
-  });
   applyLight();                              // hand the current night level to the new layers
   await loadManifest();
   traffic.start();
-  // a few seconds in (after the first view has loaded): whole-Earth low-detail imagery into the cache
-  setTimeout(() => { if (perfMode !== 'low') warmWorld(); }, 8000);
   await loadAirports();
 
   renderNet();
@@ -1125,4 +1100,4 @@ function savedView() {
   }
 })();
 
-window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE, cinematic, sounds, haze, clouds };   // handy in the console
+window.vatsim3d = { viewer, traffic, get buildings() { return buildings; }, get cars() { return cars; }, get runwayLights() { return runwayLights; }, googleGrade: GOOGLE_GRADE, cinematic, sounds, get haze() { return haze; }, get clouds() { return clouds; }, get mapLayer() { return mapLayer; } };   // handy in the console

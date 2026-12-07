@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>VATSIM 3D — live traffic</title>
-  <meta name="description" content="Live VATSIM traffic on a 3D globe: real aircraft models and airline liveries, 3D airports, satellite imagery. Runs in the browser, no account.">
+  <meta name="description" content="Live VATSIM traffic on a 3D globe: real aircraft models and airline liveries, airport maps, optional Google 3D. Runs in the browser, no account.">
   <meta property="og:title" content="VATSIM 3D — live traffic">
   <meta property="og:description" content="Live VATSIM traffic on a 3D globe with real aircraft models, liveries and 3D airports.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#dcebf8">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237cc8ff'/%3E%3Cstop offset='1' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath transform='translate(4 4) rotate(45 12 12)' fill='%23fff' d='M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V8.5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Widgets/widgets.css">
-  <link rel="stylesheet" href="css/app.css?v=97e27dbcbe">
+  <link rel="stylesheet" href="css/app.css?v=38940d8bc5">
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Cesium.js"></script>
 </head>
 <body>
@@ -138,18 +138,17 @@
     <button class="icon-btn" id="t-theme" title="Dark theme"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5z"/></svg></button>
     <button class="icon-btn" id="t-panels" title="Hide panels (H)"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/></svg></button>
     <div class="glass light-menu" id="perf-menu" hidden>
-      <div class="lm-title">Performance</div>
-      <button data-perf="low"><b>Low</b><span>phones &amp; older laptops</span></button>
-      <button data-perf="medium"><b>Medium</b><span>balanced</span></button>
-      <button data-perf="high"><b>High</b><span>dense trees, wide lights, sharpest</span></button>
-      <div class="lm-sep"></div>
-      <div class="lm-title">Cesium ion (your own token)</div>
+      <div id="perf-modes">
+        <div class="lm-title">Performance (Google 3D)</div>
+        <button data-perf="low"><b>Low</b><span>phones &amp; older laptops</span></button>
+        <button data-perf="medium"><b>Medium</b><span>balanced</span></button>
+        <button data-perf="high"><b>High</b><span>sharpest, most lights and cars</span></button>
+        <div class="lm-sep"></div>
+      </div>
+      <div class="lm-title">Google photorealistic 3D</div>
       <div class="ion-box">
-        <div class="ion-modes">
-          <label><input type="radio" name="ion-mode" value="google"> <span><b>Google photorealistic 3D</b> textured cities and terrain</span></label>
-          <label><input type="radio" name="ion-mode" value="terrain"> <span><b>Cesium World Terrain</b> best terrain, keeps our buildings, trees and night lights</span></label>
-          <label><input type="radio" name="ion-mode" value="off"> <span><b>Paused</b> free view; your token stays saved for later</span></label>
-        </div>
+        <div class="ion-note ion-intro">The free view is a light map with the aircraft only. Add your own Cesium ion
+          token for Google's photorealistic 3D cities and terrain, with street, car and runway lights.</div>
         <input id="ion-token" type="password" placeholder="Your Cesium ion token" autocomplete="off" spellcheck="false">
         <div class="ion-row"><button class="pill" id="ion-save">Use</button><button class="pill" id="ion-clear">Remove</button></div>
         <div class="ion-note">Optional. Uses <b>your own</b> free Cesium ion quota and is stored only in this browser.
@@ -158,7 +157,7 @@
         <div class="ion-status" id="ion-status"></div>
       </div>
     </div>
-    <button class="icon-btn" id="t-perf" title="Settings: performance, Cesium ion token"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.4 1.7.7 2-1.4 2.4 2.4-1.4 2 .7 1.7 2.4.5v3.4l-2.4.5-.7 1.7 1.4 2-2.4 2.4-2-1.4-1.7.7-.5 2.4h-3.4l-.5-2.4-1.7-.7-2 1.4-2.4-2.4 1.4-2-.7-1.7L3 13.7v-3.4l2.4-.5.7-1.7-1.4-2 2.4-2.4 2 1.4 1.7-.7z"/></svg></button>
+    <button class="icon-btn" id="t-perf" title="Settings: Google 3D, performance"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.4 1.7.7 2-1.4 2.4 2.4-1.4 2 .7 1.7 2.4.5v3.4l-2.4.5-.7 1.7 1.4 2-2.4 2.4-2-1.4-1.7.7-.5 2.4h-3.4l-.5-2.4-1.7-.7-2 1.4-2.4-2.4 1.4-2-.7-1.7L3 13.7v-3.4l2.4-.5.7-1.7-1.4-2 2.4-2.4 2 1.4 1.7-.7z"/></svg></button>
     <button class="icon-btn" id="t-world" title="Whole world"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/></svg></button>
   </nav>
 
@@ -166,8 +165,8 @@
     <a href="https://vatsim.net" target="_blank" rel="noopener">VATSIM</a> live data ·
     <a href="https://github.com/vatsimnetwork/vatspy-data-project" target="_blank" rel="noopener">VATSpy</a> airports ·
     <a href="https://www.flightgear.org" target="_blank" rel="noopener">FlightGear</a> models (GPL) ·
-    Esri imagery · Terrarium terrain · NASA Black Marble · <a href="https://ourairports.com/data/" target="_blank" rel="noopener">OurAirports</a> runways ·
-    buildings <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>
+    Terrarium terrain · <a href="https://ourairports.com/data/" target="_blank" rel="noopener">OurAirports</a> runways ·
+    map <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>
     <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>
     <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> ·
     not for real-world navigation ·
@@ -176,6 +175,6 @@
 
   <div class="hint glass" id="hint">Left-drag move · Right-drag rotate · Wheel zoom</div>
 
-  <script type="module" src="js/app.js?v=97e27dbcbe"></script>
+  <script type="module" src="js/app.js?v=38940d8bc5"></script>
 </body>
 </html>

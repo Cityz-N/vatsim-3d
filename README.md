@@ -21,11 +21,11 @@ Everything runs in the visitor's browser:
 |---|---|
 | Traffic | `data.vatsim.net/v3/vatsim-data.json`, fetched in step with its CDN cache (~3–8 s old on arrival) |
 | Aircraft | FlightGear AI models converted to glTF (191 ICAO types, 2,250 airline liveries) + generic stand-ins |
-| Ground | Esri World Imagery on Terrarium terrain |
-| Buildings | OpenStreetMap via OpenFreeMap vector tiles, extruded on the fly |
+| Ground | Map drawn from OpenStreetMap vector tiles (OpenFreeMap) on Terrarium terrain: coastlines, borders, roads, airport layouts |
+| Lights | Street, car and runway lights (Google 3D view) from OpenStreetMap and OurAirports |
 | Engine | CesiumJS |
 
-Optional: Google Photorealistic 3D Tiles. Any visitor can paste their **own** free Cesium ion token in the
+Optional: Google Photorealistic 3D Tiles, with Low / Medium / High performance modes. Any visitor can paste their **own** free Cesium ion token in the
 gear menu (stored only in their browser, uses their own quota). Nobody needs an account for the normal view.
 
 ## Repository layout
