@@ -1,17 +1,17 @@
-import { CONFIG } from './config.js?v=28cde571cc';
-import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=28cde571cc';
-import { enableGeoid } from './geoid.js?v=28cde571cc';
-import { loadManifest } from './models.js?v=28cde571cc';
-import { Traffic } from './traffic.js?v=28cde571cc';
-import { Buildings, setPerf } from './buildings.js?v=28cde571cc';
-import { Effects } from './effects.js?v=28cde571cc';
-import { flyCinematic, cancelFlight } from './fly.js?v=28cde571cc';
-import { Cars } from './cars.js?v=28cde571cc';
-import { RunwayLights } from './runwaylights.js?v=28cde571cc';
-import { VectorMapProvider, SolidColorProvider, MAP_WATER } from './vectormap.js?v=28cde571cc';
-import { Cinematic } from './cinematic.js?v=28cde571cc';
-import { Sounds } from './sounds.js?v=28cde571cc';
-import { Haze, Clouds } from './atmosphere.js?v=28cde571cc';
+import { CONFIG } from './config.js?v=e4710fd469';
+import { createTerrain, setTerrainMaxZ, groundHeight } from './terrain.js?v=e4710fd469';
+import { enableGeoid } from './geoid.js?v=e4710fd469';
+import { loadManifest } from './models.js?v=e4710fd469';
+import { Traffic } from './traffic.js?v=e4710fd469';
+import { Buildings, setPerf } from './buildings.js?v=e4710fd469';
+import { Effects } from './effects.js?v=e4710fd469';
+import { flyCinematic, cancelFlight } from './fly.js?v=e4710fd469';
+import { Cars } from './cars.js?v=e4710fd469';
+import { RunwayLights } from './runwaylights.js?v=e4710fd469';
+import { VectorMapProvider, SolidColorProvider, MAP_WATER } from './vectormap.js?v=e4710fd469';
+import { Cinematic } from './cinematic.js?v=e4710fd469';
+import { Sounds } from './sounds.js?v=e4710fd469';
+import { Haze, Clouds } from './atmosphere.js?v=e4710fd469';
 
 // small persisted preferences (localStorage can be unavailable in private modes)
 function load(k, d) { try { return localStorage.getItem('vatsim3d.' + k) ?? d; } catch { return d; } }
@@ -1081,6 +1081,14 @@ function savedView() {
     });
     haze = new Haze(viewer);
     clouds = new Clouds(viewer);
+  } else {
+    // free view: 3D buildings and lights at airports only (terminals, hangars, apron / taxiway / runway lights)
+    buildings = new Buildings(viewer, { airportsOnly: true });
+    runwayLights = new RunwayLights(viewer, {
+      lift: 0,
+      focus: () => buildings.focus(),
+      onReady: () => buildings.useExternalRunways(),
+    });
   }
   applyLight();                              // hand the current night level to the new layers
   await loadManifest();

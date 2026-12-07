@@ -1,8 +1,8 @@
 // 3D buildings from OpenStreetMap, via OpenFreeMap vector tiles (OpenMapTiles schema, no key).
 // Zoom-14 tiles around the camera are fetched, the "building" layer decoded, and each tile becomes
 // one batched Cesium Primitive of extruded footprints sitting on our Terrarium terrain.
-import { loadTile as loadTerrainTile } from './terrain.js?v=28cde571cc';
-import { setVectorTilesUrl } from './prefetch.js?v=28cde571cc';
+import { loadTile as loadTerrainTile } from './terrain.js?v=e4710fd469';
+import { setVectorTilesUrl } from './prefetch.js?v=e4710fd469';
 
 const Z = 14;
 const N = 2 ** Z;
@@ -156,6 +156,8 @@ export const PERF_MODES = {
   low:    { buildR: 1, trees: 0,    treeDist: 0,    cars: 0,    lightRings: [{ z: 13, r: 1 }], jobMs: 3 },
   medium: { buildR: 2, trees: 1600, treeDist: 2500, cars: 3000, lightRings: [{ z: 13, r: 2 }, { z: 12, r: 2, outer: true }], jobMs: 4 },
   high:   { buildR: 2, trees: 4000, treeDist: 4500, cars: 8000, lightRings: [{ z: 13, r: 3 }, { z: 12, r: 3, outer: true }], jobMs: 6 },
+  // free view (airports only): airport buildings and lights near the view, nothing else
+  lite:   { buildR: 2, trees: 0,    treeDist: 0,    cars: 0,    lightRings: [{ z: 13, r: 2 }], jobMs: 4 },
 };
 export const PERF = { ...PERF_MODES.high };
 export function setPerf(mode) { Object.assign(PERF, PERF_MODES[mode] || PERF_MODES.high); }
@@ -301,9 +303,12 @@ async function gunzipIfNeeded(buf) {
 export class Buildings {
   /** lightsOnly: Google 3D mode — its tiles already have buildings, trees and airports, so only the
    *  night lights and the road lanes for car lights are built (lifted a little onto Google's surface). */
-  constructor(viewer, { lightsOnly = false } = {}) {
+  /** airportsOnly: the free view: only buildings and lights inside airport grounds (no streets, towns,
+   *  trees or car lanes; the map draws the airport surfaces). */
+  constructor(viewer, { lightsOnly = false, airportsOnly = false } = {}) {
     this.viewer = viewer;
     this.lightsOnly = lightsOnly;
+    this.airportsOnly = airportsOnly;
     if (lightsOnly) GROUND_LIFT = 3;
     this.enabled = !lightsOnly;
     this.tiles = new Map();       // "x/y" -> { prim, state, used }
@@ -522,7 +527,7 @@ export class Buildings {
         if (pc) { t.pc = pc; this.lightsCol.add(pc); }
       });
       // road lanes for the car lights (outer ring: skip roads an inner tile already provides)
-      this.jobs.push(() => {
+      if (!this.airportsOnly) this.jobs.push(() => {
         const t = this.lightTiles.get(key);
         if (!t) return;
         const inner = ring.outer
@@ -552,16 +557,17 @@ export class Buildings {
       const alive = () => this.tiles.get(key);
       this.jobs.push(() => {
         const t = alive(); if (!t) return;
-        const prim = this.build(x, y, d.extent, d.building, heights);
+        const feats = this.airportsOnly ? airportBuildings(d) : d.building;
+        const prim = feats.length ? this.build(x, y, d.extent, feats, heights) : null;
         if (prim) { t.prim = prim; this.collection.add(prim); }
         t.cx = x + 0.5; t.cy = y + 0.5;
       });
-      if (PERF.trees) this.jobs.push(() => {
+      if (PERF.trees && !this.airportsOnly) this.jobs.push(() => {
         const t = alive(); if (!t) return;
         const trees = buildTrees(x, y, d, heights);
         if (trees) { t.trees = trees; t.cx = x + 0.5; t.cy = y + 0.5; this.treesCol.add(trees); }
       });
-      if (d.aeroway.length) this.jobs.push(() => {
+      if (d.aeroway.length && !this.airportsOnly) this.jobs.push(() => {
         const t = alive(); if (!t) return;
         const airport = buildAirport(x, y, d);
         if (airport) { t.airport = airport; for (const a of airport) this.airportCol.add(a.prim); t.apPending = true; }
@@ -625,7 +631,7 @@ export class Buildings {
     };
 
     // street lights
-    for (const f of d.transportation) {
+    for (const f of (this.airportsOnly ? [] : d.transportation)) {
       const sp = ROAD_SPACING[f.props.class];
       if (!sp || !f.lines || f.props.brunnel === 'tunnel') continue;
       if (ring.outer && !sp.major) continue;
@@ -636,7 +642,7 @@ export class Buildings {
     }
     major = 0;
     // lit windows: most buildings show one or two lights on their roof line (as seen from above)
-    for (const f of (ring.outer ? [] : d.building)) {
+    for (const f of (ring.outer ? [] : this.airportsOnly ? airportBuildings(d) : d.building)) {
       if (f.props.hide_3d) continue;
       const h = Math.max(3, +f.props.render_height || 8);
       for (const poly of f.polygons) {
@@ -957,6 +963,18 @@ function buildAirport(x, y, d) {
     }) });
   }
   return prims.length ? prims : null;
+}
+
+/** Buildings whose centre lies inside an airport's grounds (OSM aeroway=aerodrome) in this tile. */
+function airportBuildings(d) {
+  const fields = d.aeroway.filter(f => f.props.class === 'aerodrome' && f.polygons).flatMap(f => f.polygons);
+  if (!fields.length) return [];
+  return d.building.filter(f => f.polygons.some(poly => {
+    const r = poly[0];
+    let sx = 0, sy = 0;
+    for (const p of r) { sx += p[0]; sy += p[1]; }
+    return fields.some(a => insidePoly(sx / r.length, sy / r.length, a));
+  }));
 }
 
 // ------------------------------------------------------------ trees

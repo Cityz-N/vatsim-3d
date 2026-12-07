@@ -2,7 +2,7 @@
 // satellite photos. Coastlines, borders, roads and airports (aprons, taxiways, runways with real widths)
 // are drawn as lines and flat fills in a background worker, so the main thread only uploads the result.
 // Light and dark styles follow the page theme.
-import { setVectorTilesUrl } from './prefetch.js?v=28cde571cc';
+import { setVectorTilesUrl } from './prefetch.js?v=e4710fd469';
 
 const TILEJSON = 'https://tiles.openfreemap.org/planet';
 const SIZE = 512;                          // pixels per tile (one vector tile per map tile)

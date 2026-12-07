@@ -2,7 +2,7 @@
 // flight starts, and the destination's terrain and vector map tiles download during the trip (coarse
 // levels first, since the camera passes through them first). Requests are low priority and limited in
 // number, so they never slow down what is on screen.
-import { loadTile as loadTerrainTile } from './terrain.js?v=28cde571cc';
+import { loadTile as loadTerrainTile } from './terrain.js?v=e4710fd469';
 
 let tilesUrl = null;                         // OpenFreeMap tile template (set by the map / lights)
 export function setVectorTilesUrl(u) { tilesUrl = u; }
